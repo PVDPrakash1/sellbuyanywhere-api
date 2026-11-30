@@ -5,7 +5,7 @@ import path from 'path';
 import zlib from 'zlib';
 import { db, pool, BACKUP_DIR } from './db.js';
 
-const TABLES = ['users', 'shops', 'categories', 'cities', 'listings', 'payments', 'ads', 'calls', 'pages', 'messages', 'reports'];   // settings (API keys) are never overwritten by a restore
+const TABLES = ['users', 'shops', 'categories', 'cities', 'listings', 'payments', 'ads', 'calls', 'pages', 'messages', 'reports', 'videos'];   // settings (API keys) are never overwritten by a restore
 const stamp = () => new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
 
 async function dumpTables() {

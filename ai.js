@@ -81,6 +81,21 @@ export async function aiChat(opts) {
 }
 
 // Models the saved key can use (for the admin "Show available models" button)
+// Always Gemini (Flash), whatever provider is active for the rest of the site. Used for promo video scripts.
+export async function geminiOnly({ system = '', prompt, maxTokens = 900, temperature = 0.6 }) {
+  const key = getSetting('gemini_api_key');
+  if (!key) throw new Error('No Gemini API key is saved in Admin > Settings.');
+  const contents = [{ role: 'user', parts: [{ text: prompt }] }];
+  const configured = getSetting('gemini_model');
+  const chain = [...new Set([geminiSubst.get(configured) || configured, ...GEMINI_FALLBACKS].filter(Boolean))];
+  let last;
+  for (const m of chain) {
+    try { const t = await geminiCall(m, key, system, contents, maxTokens, temperature); if (m !== configured) geminiSubst.set(configured, m); return t; }
+    catch (e) { last = e; if (e.status !== 404) throw e; }
+  }
+  throw new Error(`No Gemini model is available for this key (tried ${chain.join(', ')}). ${last.message}`);
+}
+
 export async function aiListModels() {
   const p = aiProvider(), key = getSetting(KEY_OF[p]);
   if (!key) throw new Error(`No API key saved for ${p}.`);

@@ -3,11 +3,11 @@ import bcrypt from 'bcryptjs';
 import path from 'path';
 import fs from 'fs';
 import multer from 'multer';
-import { db, getSetting, setSetting, SECRET_KEYS, DEFAULTS, wsKey, BACKUP_DIR } from './db.js';
+import { db, getSetting, setSetting, SECRET_KEYS, DEFAULTS, wsKey, BACKUP_DIR, uniqueSlug, slugify } from './db.js';
 import { backupNow, listBackups, restoreFrom, zipBackup } from './backup.js';
 import { aiChat, aiEnabled, aiListModels, aiProvider, aiStatus } from './ai.js';
 import { PLAN_LABELS } from './routes.js';
-import { clean, normalizePhone, adminOnly, upload, wrap, randomPassword, isEmail, siteUrl, safeApp, saveImages } from './util.js';
+import { clean, normalizePhone, adminOnly, upload, wrap, randomPassword, isEmail, siteUrl, safeApp, saveImages, removeMedia } from './util.js';
 
 const n = async (sql, ...a) => (await db.prepare(sql).get(...a)).n;
 const bool = (v) => (v === true || v === 'true' || v === '1' || v === 1 ? 1 : 0);
@@ -96,19 +96,23 @@ export function registerAdmin(appRaw) {
   app.get('/api/admin/shops', ...A, async (req, res) => res.json((await db.prepare(
     `SELECT s.*, u.email AS owner_email, (SELECT COUNT(*) FROM listings WHERE shop_id=s.id) AS ads FROM shops s JOIN users u ON u.id=s.user_id
      WHERE s.name LIKE ? OR u.email LIKE ? ORDER BY s.id DESC LIMIT ? OFFSET ?`).all(like(req), like(req), page(req).limit, page(req).offset))));
-  app.post('/api/admin/shops', ...A, async (req, res) => {
+  app.post('/api/admin/shops', ...A, upload.single('photo'), async (req, res) => {
     const b = req.body, email = clean(b.owner_email, 120).toLowerCase(), phone = normalizePhone(b.phone);
     if (!isEmail(email) || !clean(b.name) || !clean(b.city) || !phone) return res.status(400).json({ error: 'Owner email, shop name, city and a valid mobile number are required.' });
     let u = (await db.prepare('SELECT id FROM users WHERE email=?').get(email)), password = null;
     if (!u) { password = String(b.owner_password || '').length >= 6 ? null : randomPassword(); const chosen = password || String(b.owner_password); u = { id: (await db.prepare("INSERT INTO users (email,password_hash,role,name,phone) VALUES (?,?,'user',?,?)").run(email, bcrypt.hashSync(chosen, 10), clean(b.owner_name, 80), phone)).lastInsertRowid }; }
-    const id = (await db.prepare('INSERT INTO shops (user_id,name,city,phone,address,description,plan,status) VALUES (?,?,?,?,?,?,?,?)')
-      .run(u.id, clean(b.name, 100), clean(b.city, 60), phone, clean(b.address, 300), clean(b.description, 500), PLAN_LABELS[b.plan] ? b.plan : 'basic', b.status === 'suspended' ? 'suspended' : 'active')).lastInsertRowid;
+    const photo = req.file ? (await saveImages([req.file]))[0] : '';
+    const id = (await db.prepare('INSERT INTO shops (user_id,name,city,phone,address,description,plan,status,photo,slug) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .run(u.id, clean(b.name, 100), clean(b.city, 60), phone, clean(b.address, 300), clean(b.description, 500), PLAN_LABELS[b.plan] ? b.plan : 'basic', b.status === 'suspended' ? 'suspended' : 'active', photo, await uniqueSlug(slugify(b.slug) || b.name))).lastInsertRowid;
     res.status(201).json({ id, email, password });
   });
-  app.put('/api/admin/shops/:id', ...A, async (req, res) => {
+  app.put('/api/admin/shops/:id', ...A, upload.single('photo'), async (req, res) => {
     const s = (await db.prepare('SELECT * FROM shops WHERE id=?').get(req.params.id)), b = req.body;
     if (!s) return res.status(404).json({ error: 'Shop not found.' });
-    (await db.prepare('UPDATE shops SET name=?,city=?,phone=?,address=?,description=?,plan=?,status=? WHERE id=?').run(clean(b.name, 100) || s.name, clean(b.city, 60) || s.city,
+    let photo = s.photo;
+    if (req.file) { photo = (await saveImages([req.file]))[0]; if (s.photo) await removeMedia([s.photo]); }
+    const slug = slugify(b.slug) && slugify(b.slug) !== s.slug ? await uniqueSlug(slugify(b.slug), s.id) : s.slug;
+    (await db.prepare('UPDATE shops SET photo=?,slug=?,name=?,city=?,phone=?,address=?,description=?,plan=?,status=? WHERE id=?').run(photo, slug, clean(b.name, 100) || s.name, clean(b.city, 60) || s.city,
       normalizePhone(b.phone) || s.phone, b.address === undefined ? s.address : clean(b.address, 300), b.description === undefined ? s.description : clean(b.description, 500), PLAN_LABELS[b.plan] ? b.plan : s.plan, b.status === 'suspended' ? 'suspended' : 'active', s.id));
     res.json({ ok: true });
   });
@@ -204,6 +208,13 @@ export function registerAdmin(appRaw) {
   app.get('/api/admin/payments', ...A, async (_req, res) => res.json((await db.prepare(
     "SELECT p.id,p.kind,p.order_id,p.payment_id,p.amount,p.status,p.created_at,p.meta FROM payments p ORDER BY p.id DESC LIMIT 300").all())
     .map((p) => { const m = JSON.parse(p.meta || '{}'); return { ...p, meta: undefined, detail: m.shopName || (m.listingId ? `Ad #${m.listingId}` : ''), email: m.email || '' }; })));
+  app.get('/api/admin/videos', ...A, async (_req, res) => res.json(await db.prepare(
+    `SELECT v.id, v.kind, v.status, v.mode, v.media_url, v.error, v.created_at, u.email AS owner, s.name AS shop FROM videos v LEFT JOIN users u ON u.id=v.user_id LEFT JOIN shops s ON s.id=v.shop_id ORDER BY v.id DESC LIMIT 200`).all()));
+  app.delete('/api/admin/videos/:id', ...A, async (req, res) => {
+    const v = await db.prepare('SELECT media_url FROM videos WHERE id=?').get(req.params.id);
+    if (v?.media_url) await removeMedia([v.media_url]);
+    await db.prepare('DELETE FROM videos WHERE id=?').run(req.params.id); res.json({ ok: true });
+  });
   app.get('/api/admin/calls', ...A, async (_req, res) => res.json((await db.prepare(
     `SELECT c.id,c.phone,c.status,c.note,c.created_at,l.title AS listing FROM calls c LEFT JOIN listings l ON l.id=c.product_id ORDER BY c.id DESC LIMIT 300`).all())
     .map((r) => ({ ...r, phone: r.phone.slice(0, 3) + '******' + r.phone.slice(-4) }))));
@@ -217,6 +228,9 @@ export function registerAdmin(appRaw) {
     { title: 'AI provider (whole site)', fields: [['ai_provider', 'Active AI', 'select', [['llama', 'Meta Llama'], ['gemini', 'Google Gemini'], ['anthropic', 'Claude (Anthropic)']]],
       ['llama_api_url', 'Llama API URL (OpenAI-compatible)'], ['llama_api_key', 'Llama API key', 'secret'], ['llama_model', 'Llama model'], ['llama_vision_model', 'Llama vision model (optional)'],
       ['gemini_api_key', 'Gemini API key', 'secret'], ['gemini_model', 'Gemini model'], ['anthropic_api_key', 'Claude API key', 'secret'], ['anthropic_model', 'Claude model']] },
+    { title: 'Promo videos (Gemini Flash script + video)', fields: [['video_plan', 'Plan that unlocks promo videos', 'select', [['store', 'Full store plan'], ['ai', 'AI plan'], ['basic', 'Basic plan']]],
+      ['video_mode', 'Video maker', 'select', [['slideshow', 'Photo slideshow from the shop’s own photos (free, instant)'], ['veo', 'Google Veo AI video (paid by Google, a few minutes)']]],
+      ['veo_model', 'Veo model name'], ['video_daily_limit', 'Videos per owner per day', 'number']] },
     { title: 'Payments (Razorpay)', fields: [['razorpay_key_id', 'Key ID'], ['razorpay_key_secret', 'Key secret', 'secret']] },
     { title: 'AI phone calls (Exotel + Google speech)', fields: [['exotel_sid', 'Exotel account SID'], ['exotel_api_key', 'Exotel API key', 'secret'], ['exotel_api_token', 'Exotel API token', 'secret'],
       ['exotel_subdomain', 'Exotel API host (api.exotel.com or api.in.exotel.com)'], ['exotel_caller_id', 'ExoPhone (caller ID)'], ['exotel_flow_id', 'Voicebot flow (app) ID'],

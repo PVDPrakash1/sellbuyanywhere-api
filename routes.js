@@ -3,7 +3,8 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import Razorpay from 'razorpay';
 import crypto from 'crypto';
-import { db, getSetting, resolvePage } from './db.js';
+import { db, getSetting, resolvePage, uniqueSlug } from './db.js';
+import { canVideoListing, canVideoShop, videoPlan, videoReady } from './video.js';
 import { JWT_SECRET } from './config.js';
 import { aiEnabled, aiParseSearch, aiSuggestions, aiToEnglish, aiImageToQuery, aiDescribe, aiModerate, aiAsk, aiAssistant, aiShopIntake } from './ai.js';
 import { removeMedia, saveImages, safeApp, wrap, clean, normalizePhone, limiter, sendMail, randomPassword, siteUrl, isEmail, auth, optAuth, signToken, upload, memUpload } from './util.js';
@@ -69,8 +70,8 @@ async function fulfill(p, paymentId) {
     if (!hash) { generated = randomPassword(); hash = bcrypt.hashSync(generated, 10); }
     userId = (await db.prepare("INSERT INTO users (email,password_hash,role,name,phone) VALUES (?,?,'user',?,?)").run(meta.email, hash, meta.ownerName || '', meta.phone || '')).lastInsertRowid;
   }
-  const shopId = (await db.prepare('INSERT INTO shops (user_id,name,city,phone,address,description,plan) VALUES (?,?,?,?,?,?,?)')
-    .run(userId, meta.shopName, meta.city, meta.phone, meta.address || '', meta.description || '', meta.plan)).lastInsertRowid;
+  const shopId = (await db.prepare('INSERT INTO shops (user_id,name,city,phone,address,description,plan,photo,slug) VALUES (?,?,?,?,?,?,?,?,?)')
+    .run(userId, meta.shopName, meta.city, meta.phone, meta.address || '', meta.description || '', meta.plan, meta.photo || '', await uniqueSlug(meta.shopName))).lastInsertRowid;
   const site = getSetting('site_name');
   sendMail(meta.email, `Your ${site} shop is ready`, generated
     ? `Hi ${meta.ownerName || 'there'},\n\nYour shop "${meta.shopName}" is open on ${site}.\n\nSign in: ${siteUrl()}/login\nEmail: ${meta.email}\nPassword: ${generated}\n\nChange your password after signing in, then add your products.`
@@ -97,6 +98,7 @@ export function registerRoutes(appRaw) {
     premium: premium(),
     site: { name: getSetting('site_name'), email: getSetting('support_email'), phone: getSetting('support_phone'), address: getSetting('address') },
     aiEnabled: aiEnabled(),
+    video: { enabled: videoReady(), plan: videoPlan(), mode: getSetting('video_mode') || 'slideshow' },
   }));
   // Nearest supported city to the visitor's coordinates (used to pre-select the city from their location)
   app.get('/api/geo/nearest', async (req, res) => {
@@ -178,14 +180,14 @@ export function registerRoutes(appRaw) {
     res.json(await findListings({ q: clean(req.query.q, 100), city: clean(req.query.city, 60), category: clean(req.query.category, 60), shop: req.query.shop, limit, offset: (page - 1) * limit }));
   });
   app.get('/api/listings/mine', auth, async (req, res) => res.json((await db.prepare(`${LSEL} WHERE l.user_id=? ORDER BY l.id DESC`).all(req.user.id)).map((l) => ({ ...pubRow(l), images: imagesOf(l) }))));
-  app.get('/api/listings/:id', async (req, res) => {
+  app.get('/api/listings/:id', optAuth, async (req, res) => {
     const l = (await db.prepare(`${LSEL} WHERE l.id=?`).get(req.params.id));
     if (!l || l.status === 'hidden') return res.status(404).json({ error: 'This ad is no longer available.' });
     (await db.prepare('UPDATE listings SET views=views+1 WHERE id=?').run(l.id));
-    const shop = l.shop_id ? (await db.prepare('SELECT id,name,address,phone FROM shops WHERE id=?').get(l.shop_id)) : null;
+    const shop = l.shop_id ? (await db.prepare('SELECT id,name,slug,photo,address,phone FROM shops WHERE id=?').get(l.shop_id)) : null;
     const seller = (await db.prepare('SELECT name FROM users WHERE id=?').get(l.user_id));
     const { user_id, images, ...pub } = l;
-    res.json({ ...pub, buy_is_amazon: AMAZON.test(l.buy_url || ''), images: imagesOf(l), contact_phone: (await db.prepare('SELECT phone FROM listings WHERE id=?').get(l.id)).phone || shop?.phone || '', shop, seller_name: seller?.name || '' });
+    res.json({ ...pub, can_video: await canVideoListing(req.user, l), buy_is_amazon: AMAZON.test(l.buy_url || ''), images: imagesOf(l), contact_phone: (await db.prepare('SELECT phone FROM listings WHERE id=?').get(l.id)).phone || shop?.phone || '', shop, seller_name: seller?.name || '' });
   });
   const listingFields = async (b, user, existing = {}) => {
     const cats = (await db.prepare('SELECT name FROM categories').all()).map((c) => c.name);
@@ -251,22 +253,30 @@ export function registerRoutes(appRaw) {
     const w = ["s.status='active'"], a = [];
     if (req.query.city) { w.push('s.city = ?'); a.push(clean(req.query.city, 60)); }
     if (req.query.q) { w.push('(s.name LIKE ? OR s.description LIKE ?)'); a.push(`%${clean(req.query.q, 80)}%`, `%${clean(req.query.q, 80)}%`); }
-    res.json((await db.prepare(`SELECT s.id,s.name,s.city,s.address,s.description,s.plan,
+    res.json((await db.prepare(`SELECT s.id,s.name,s.slug,s.photo,s.city,s.address,s.description,s.plan,
       (SELECT COUNT(*) FROM listings l WHERE l.shop_id=s.id AND l.status='active') AS cnt FROM shops s WHERE ${w.join(' AND ')} ORDER BY cnt DESC, s.id DESC LIMIT 60`).all(...a)).map(({ cnt, ...s }) => ({ ...s, count: cnt })));
   });
-  app.get('/api/shops/:id', async (req, res) => {
-    const s = (await db.prepare("SELECT id,name,city,address,description,phone,plan FROM shops WHERE id=? AND status='active'").get(req.params.id));
-    s ? res.json({ ...s, listings: (await findListings({ shop: s.id, limit: 60 })).items }) : res.status(404).json({ error: 'Shop not found.' });
+  app.get('/api/shops/:key', optAuth, async (req, res) => {
+    const k = String(req.params.key);
+    const s = await db.prepare("SELECT id,user_id,name,slug,photo,city,address,description,phone,plan FROM shops WHERE (slug=? OR id=?) AND status='active' ORDER BY (slug=?) DESC LIMIT 1").get(k, /^\d+$/.test(k) ? Number(k) : 0, k);
+    if (!s) return res.status(404).json({ error: 'Shop not found.' });
+    const { user_id, ...pub } = s;
+    const mine = !!req.user && user_id === req.user.id;
+    res.json({ ...pub, is_owner: mine, can_video: canVideoShop(req.user, { ...s, status: 'active' }), video_plan: videoPlan(), listings: (await findListings({ shop: s.id, limit: 60 })).items });
   });
-  app.put('/api/shops/:id', auth, async (req, res) => {
+  app.put('/api/shops/:id', auth, upload.single('photo'), async (req, res) => {
     const s = (await db.prepare('SELECT * FROM shops WHERE id=? AND user_id=?').get(req.params.id, req.user.id));
     if (!s) return res.status(404).json({ error: 'Shop not found.' });
     const phone = normalizePhone(req.body.phone) || s.phone;
-    (await db.prepare('UPDATE shops SET name=?,city=?,phone=?,address=?,description=? WHERE id=?')
-      .run(clean(req.body.name) || s.name, clean(req.body.city, 60) || s.city, phone, clean(req.body.address, 300), clean(req.body.description, 500), s.id));
-    res.json({ ok: true });
+    let photo = s.photo;
+    if (req.file) photo = (await saveImages([req.file]))[0];
+    else if (req.body.remove_photo === '1') photo = '';
+    if (photo !== s.photo && s.photo) await removeMedia([s.photo]);
+    (await db.prepare('UPDATE shops SET name=?,city=?,phone=?,address=?,description=?,photo=? WHERE id=?')
+      .run(clean(req.body.name) || s.name, clean(req.body.city, 60) || s.city, phone, clean(req.body.address, 300), clean(req.body.description, 500), photo, s.id));
+    res.json({ ok: true, photo });
   });
-  app.post('/api/shops/order', limiter(30), optAuth, async (req, res) => {
+  app.post('/api/shops/order', limiter(30), optAuth, upload.single('photo'), async (req, res) => {
     const b = req.body, phone = normalizePhone(b.phone);
     const email = req.user ? req.user.email : clean(b.email, 120).toLowerCase();       // signed-in owners always use their own account
     const plan = PLAN_LABELS[b.plan] ? b.plan : 'basic';
@@ -283,7 +293,12 @@ export function registerRoutes(appRaw) {
       pwHash = bcrypt.hashSync(pw, 10);                 // only the hash is stored, never the password
     }
     const meta = { shopName: clean(b.shopName, 100), ownerName: clean(b.ownerName, 80), email, phone, city: clean(b.city, 60), address: clean(b.address, 300), description: clean(b.description, 500), plan, pwHash, userId };
-    res.json({ ...(await createOrder('shop', planPrice(plan), meta, userId)), label: PLAN_LABELS[plan] });
+    const order = await createOrder('shop', planPrice(plan), meta, userId);
+    if (req.file) {                                            // save the shop photo only after the order exists, then attach it to the order
+      meta.photo = (await saveImages([req.file]))[0];
+      await db.prepare('UPDATE payments SET meta=? WHERE order_id=?').run(JSON.stringify(meta), order.orderId);
+    }
+    res.json({ ...order, label: PLAN_LABELS[plan] });
   });
 
   // ---------- Payments (shop plans and Premium ads) ----------

@@ -6,11 +6,12 @@ import bcrypt from 'bcryptjs';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { db, initDb, pool, UPLOADS_DIR } from './db.js';
+import { db, initDb, pool, UPLOADS_DIR, cleanupStale } from './db.js';
 import { registerRoutes } from './routes.js';
 import { registerAdmin } from './admin.js';
 import { registerVoice, attachVoiceSocket } from './voice.js';
 import { startBackups } from './backup.js';
+import { registerVideo, resumeVideoJobs } from './video.js';
 import { safeApp } from './util.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -40,8 +41,16 @@ const safe = safeApp(app);
 safe.get('/media/:id', async (req, res) => {
   const m = /^\d+$/.test(req.params.id) ? await db.prepare('SELECT mime, data FROM media WHERE id=?').get(Number(req.params.id)) : null;
   if (!m) return res.status(404).json({ error: 'Photo not found.' });
-  res.set({ 'Content-Type': m.mime, 'Cache-Control': 'public, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' });
+  res.set({ 'Content-Type': m.mime, 'Cache-Control': 'public, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes' });
   if (m.mime === 'image/svg+xml') res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+  const rg = m.mime.startsWith('video/') && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');      // browsers (Safari especially) need Range support to play video
+  if (rg) {
+    const size = m.data.length;
+    let start = rg[1] ? Number(rg[1]) : 0, end = rg[2] ? Math.min(Number(rg[2]), size - 1) : size - 1;
+    if (!rg[1] && rg[2]) { start = Math.max(0, size - Number(rg[2])); end = size - 1; }
+    if (start > end || start >= size) return res.status(416).set('Content-Range', `bytes */${size}`).end();
+    return res.status(206).set('Content-Range', `bytes ${start}-${end}/${size}`).send(m.data.subarray(start, end + 1));
+  }
   res.send(m.data);
 });
 safe.get(['/health', '/api/health'], async (_req, res) => {
@@ -51,6 +60,7 @@ safe.get(['/health', '/api/health'], async (_req, res) => {
 registerRoutes(app);
 registerAdmin(app);
 registerVoice(app);
+registerVideo(app);
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found.' }));
 
 // Built React site: CLIENT_DIST, ./public, ./client/dist or ../client/dist
@@ -72,3 +82,6 @@ app.use((err, _req, res, _next) => {
 const server = app.listen(PORT, '0.0.0.0', () => console.log(`SellBuyAnywhere running on http://localhost:${PORT} (MySQL)`));
 attachVoiceSocket(server);
 startBackups();
+resumeVideoJobs().catch((e) => console.error('Resume failed:', e.message));
+setInterval(() => cleanupStale().catch(() => {}), 3600 * 1000).unref();
+cleanupStale().catch(() => {});

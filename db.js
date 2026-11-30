@@ -66,7 +66,7 @@ const SCHEMA = [
     name VARCHAR(120) NOT NULL DEFAULT '', phone VARCHAR(30) NOT NULL DEFAULT '', status VARCHAR(20) NOT NULL DEFAULT 'active', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ${T}`,
   `CREATE TABLE IF NOT EXISTS shops (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, name VARCHAR(160) NOT NULL, city VARCHAR(80) NOT NULL, phone VARCHAR(30) NOT NULL,
     address VARCHAR(400) NOT NULL DEFAULT '', description VARCHAR(600) NOT NULL DEFAULT '', plan VARCHAR(20) NOT NULL DEFAULT 'basic', status VARCHAR(20) NOT NULL DEFAULT 'active',
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, KEY idx_shop_user (user_id), KEY idx_shop_city (city)) ${T}`,
+    photo VARCHAR(255) NOT NULL DEFAULT '', slug VARCHAR(120) NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, KEY idx_shop_user (user_id), KEY idx_shop_city (city), UNIQUE KEY uq_shop_slug (slug)) ${T}`,
   `CREATE TABLE IF NOT EXISTS categories (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100) NOT NULL UNIQUE, name_te VARCHAR(120) NOT NULL DEFAULT '', icon VARCHAR(20) NOT NULL DEFAULT '🎁',
     sort INT NOT NULL DEFAULT 0, active TINYINT(1) NOT NULL DEFAULT 1) ${T}`,
   `CREATE TABLE IF NOT EXISTS cities (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100) NOT NULL UNIQUE, name_te VARCHAR(120) NOT NULL DEFAULT '', state VARCHAR(60) NOT NULL DEFAULT '',
@@ -86,6 +86,9 @@ const SCHEMA = [
     message TEXT NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'new', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ${T}`,
   `CREATE TABLE IF NOT EXISTS reports (id INT AUTO_INCREMENT PRIMARY KEY, listing_id INT NOT NULL, reason VARCHAR(600) NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'open', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ${T}`,
   `CREATE TABLE IF NOT EXISTS settings (skey VARCHAR(100) NOT NULL PRIMARY KEY, svalue TEXT NULL) ${T}`,
+  `CREATE TABLE IF NOT EXISTS videos (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, shop_id INT NULL, listing_id INT NULL, kind VARCHAR(10) NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'script',
+    mode VARCHAR(10) NOT NULL DEFAULT 'slideshow', script MEDIUMTEXT NULL, media_url VARCHAR(255) NOT NULL DEFAULT '', veo_op VARCHAR(300) NULL, error VARCHAR(400) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, KEY idx_v_user (user_id), KEY idx_v_shop (shop_id)) ${T}`,
   `CREATE TABLE IF NOT EXISTS media (id INT AUTO_INCREMENT PRIMARY KEY, mime VARCHAR(60) NOT NULL, data MEDIUMBLOB NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ${T}`,
 ];
 
@@ -103,7 +106,8 @@ const CITIES = [['Hyderabad', 'హైదరాబాద్', 'Telangana', 17.385
 export const DEFAULTS = {
   site_name: 'SellBuyAnywhere', support_email: 'support@sellbuyanywhere.com', support_phone: '', address: '',
   promo_active: 'yes', promo_shop_price: '1', promo_title: 'Launch offer',
-  premium_price: '50', premium_days: '7', plan_basic_price: '100', plan_ai_price: '299', plan_store_price: '599', max_ads_per_day: '10',
+  premium_price: '50', premium_days: '7', plan_basic_price: '100', plan_ai_price: '299', plan_store_price: '500', max_ads_per_day: '10',
+  video_plan: 'store', video_mode: 'slideshow', veo_model: 'veo-3.1-generate-preview', video_daily_limit: '3',
   ai_provider: 'llama',
   llama_api_url: 'https://api.llama.com/compat/v1', llama_api_key: '', llama_model: 'Llama-4-Maverick-17B-128E-Instruct-FP8', llama_vision_model: '',
   gemini_api_key: '', gemini_model: 'gemini-3.5-flash',
@@ -142,11 +146,34 @@ export async function resolvePage(slug, lang = 'en') {
   return { slug, title: fill((te && p.title_te) || p.title), body: fill((te && p.body_te) || p.body), translated: te && !!p.body_te };
 }
 
+// ---- Shop URLs: /shops/<slug> ----
+export const slugify = (s) => String(s || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+export async function uniqueSlug(name, excludeId = 0) {
+  const base = slugify(name) || 'shop';
+  let slug = base, n = 2;
+  while (await db.prepare('SELECT id FROM shops WHERE slug = ? AND id <> ?').get(slug, excludeId)) slug = `${base}-${n++}`;
+  return slug;
+}
+async function addColumn(table, col, ddl) {
+  const r = await db.prepare('SELECT COUNT(*) n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?').get(table, col);
+  if (!r.n) await db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`);
+}
+// Hourly housekeeping: drop unpaid shop orders older than 2 days together with the photo uploaded for them
+export async function cleanupStale() {
+  const old = await db.prepare("SELECT id, meta FROM payments WHERE kind='shop' AND status='created' AND created_at < (NOW() - INTERVAL 2 DAY)").all();
+  for (const p of old) { try { const m = JSON.parse(p.meta || '{}'); if (m.photo) await removeMedia([m.photo]); } catch { /* ignore */ } await db.prepare('DELETE FROM payments WHERE id=?').run(p.id); }
+}
+
 // ---- Start-up: connect, create tables, insert defaults once, load settings ----
 export async function initDb() {
   try { await pool.query('SELECT 1'); }
   catch (e) { throw new Error(`Cannot connect to MySQL (${e.code || e.message}). Set MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD and MYSQL_DATABASE (or MYSQL_URL) in the environment settings.`); }
   for (const sql of SCHEMA) await db.exec(sql);
+  await addColumn('shops', 'photo', "VARCHAR(255) NOT NULL DEFAULT ''");          // older databases
+  await addColumn('shops', 'slug', 'VARCHAR(120) NULL');
+  if (!(await db.prepare("SELECT 1 x FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'shops' AND INDEX_NAME = 'uq_shop_slug'").get()))
+    await db.exec('ALTER TABLE shops ADD UNIQUE KEY uq_shop_slug (slug)');
+  for (const s of await db.prepare('SELECT id, name FROM shops WHERE slug IS NULL').all()) await db.prepare('UPDATE shops SET slug = ? WHERE id = ?').run(await uniqueSlug(s.name, s.id), s.id);
   for (const [i, [n, te, ic]] of CATS.entries()) await db.prepare('INSERT IGNORE INTO categories (name,name_te,icon,sort) VALUES (?,?,?,?)').run(n, te, ic, i);
   for (const [i, [n, te, st, la, lo]] of CITIES.entries()) {
     await db.prepare('INSERT IGNORE INTO cities (name,name_te,state,lat,lng,sort) VALUES (?,?,?,?,?,?)').run(n, te, st, la, lo, i);
