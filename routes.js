@@ -13,7 +13,7 @@ export const PLAN_LABELS = { basic: 'Basic shop', ai: 'Shop + AI chat and recomm
 const regularPrice = (k) => Number(getSetting(`plan_${k}_price`)) || 0;
 const promoOn = () => getSetting('promo_active') === 'yes' && Number(getSetting('promo_shop_price')) > 0;
 // Launch offer (e.g. open a Basic shop for Rs 1). Razorpay's minimum order is Rs 1.
-const planPrice = (k) => (k === 'basic' && promoOn() ? Math.max(1, Math.round(Number(getSetting('promo_shop_price')))) : regularPrice(k));
+export const planPrice = (k) => (k === 'basic' && promoOn() ? Math.max(1, Math.round(Number(getSetting('promo_shop_price')))) : regularPrice(k));
 const premium = () => ({ price: Number(getSetting('premium_price')) || 50, days: Number(getSetting('premium_days')) || 7 });
 
 let rz = null, rzKey = '';
@@ -23,7 +23,7 @@ function razorpay() {
   if (!rz || rzKey !== id + sec) { rz = new Razorpay({ key_id: id, key_secret: sec }); rzKey = id + sec; }
   return rz;
 }
-async function createOrder(kind, rupees, meta, userId = null) {
+export async function createOrder(kind, rupees, meta, userId = null) {
   const r = razorpay();
   if (!r) { const e = new Error('Payments are not configured yet.'); e.status = 503; throw e; }
   const o = await r.orders.create({ amount: rupees * 100, currency: 'INR', receipt: `${kind}_${Date.now()}` });

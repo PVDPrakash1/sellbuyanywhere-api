@@ -82,7 +82,11 @@ async function tts(text) {
 const rms = (b) => { let s = 0; const n = b.length >> 1; for (let i = 0; i < n; i++) { const v = b.readInt16LE(i * 2); s += v * v; } return Math.sqrt(s / Math.max(n, 1)); };
 
 export function attachVoiceSocket(server) {
-  const wss = new WebSocketServer({ server, path: '/voice/ws' });
+  // noServer + our own upgrade check, so other sockets (/live/ws) can share the same HTTP server
+  const wss = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (req, socket, head) => {
+    if (new URL(req.url, 'http://x').pathname === '/voice/ws') wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  });
   wss.on('connection', (ws, req) => {
     if (!keyOk(new URL(req.url, 'http://x').searchParams.get('key'))) return ws.close();
     const st = { sid: null, info: null, system: '', history: [], pcm: [], pre: [], speech: false, voicedMs: 0, silentMs: 0, noise: 300, busy: false,

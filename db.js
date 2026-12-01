@@ -89,6 +89,9 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS videos (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, shop_id INT NULL, listing_id INT NULL, kind VARCHAR(10) NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'script',
     mode VARCHAR(10) NOT NULL DEFAULT 'slideshow', script MEDIUMTEXT NULL, media_url VARCHAR(255) NOT NULL DEFAULT '', veo_op VARCHAR(300) NULL, error VARCHAR(400) NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, KEY idx_v_user (user_id), KEY idx_v_shop (shop_id)) ${T}`,
+  `CREATE TABLE IF NOT EXISTS voice_sessions (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT NULL, mode VARCHAR(20) NOT NULL, model VARCHAR(80) NOT NULL DEFAULT '', language VARCHAR(60) NOT NULL DEFAULT '',
+    turns INT NOT NULL DEFAULT 0, interruptions INT NOT NULL DEFAULT 0, avg_latency_ms INT NULL, duration_ms INT NOT NULL DEFAULT 0, outcome VARCHAR(30) NOT NULL DEFAULT 'open', ref_id INT NULL,
+    actions TEXT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, KEY idx_vs_created (created_at)) ${T}`,
   `CREATE TABLE IF NOT EXISTS media (id INT AUTO_INCREMENT PRIMARY KEY, mime VARCHAR(60) NOT NULL, data MEDIUMBLOB NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ${T}`,
 ];
 
@@ -114,6 +117,7 @@ export const DEFAULTS = {
   anthropic_api_key: '', anthropic_model: 'claude-haiku-5-5',
   razorpay_key_id: '', razorpay_key_secret: '',
   exotel_sid: '', exotel_api_key: '', exotel_api_token: '', exotel_subdomain: 'api.exotel.com', exotel_caller_id: '', exotel_flow_id: '', exotel_flow_url: '',
+  gemini_live_model: 'gemini-3.8-live', live_voice: '', live_sessions_per_day: '300', live_max_minutes: '8', live_cost_per_min: '',
   google_cloud_key: '', tts_voice: 'te-IN-Standard-A', calls_per_day_max: '200', call_time_limit: '180',
 };
 export const SECRET_KEYS = new Set(['llama_api_key', 'gemini_api_key', 'anthropic_api_key', 'razorpay_key_secret', 'exotel_api_key', 'exotel_api_token', 'google_cloud_key']);

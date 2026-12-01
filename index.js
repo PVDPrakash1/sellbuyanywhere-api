@@ -10,6 +10,7 @@ import { db, initDb, pool, UPLOADS_DIR, cleanupStale } from './db.js';
 import { registerRoutes } from './routes.js';
 import { registerAdmin } from './admin.js';
 import { registerVoice, attachVoiceSocket } from './voice.js';
+import { registerLive, attachLiveSocket } from './live.js';
 import { startBackups } from './backup.js';
 import { registerVideo, resumeVideoJobs } from './video.js';
 import { safeApp } from './util.js';
@@ -60,6 +61,7 @@ safe.get(['/health', '/api/health'], async (_req, res) => {
 registerRoutes(app);
 registerAdmin(app);
 registerVoice(app);
+registerLive(app);
 registerVideo(app);
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found.' }));
 
@@ -81,6 +83,7 @@ app.use((err, _req, res, _next) => {
 
 const server = app.listen(PORT, '0.0.0.0', () => console.log(`SellBuyAnywhere running on http://localhost:${PORT} (MySQL)`));
 attachVoiceSocket(server);
+attachLiveSocket(server);
 startBackups();
 resumeVideoJobs().catch((e) => console.error('Resume failed:', e.message));
 setInterval(() => cleanupStale().catch(() => {}), 3600 * 1000).unref();
