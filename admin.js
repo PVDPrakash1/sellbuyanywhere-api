@@ -231,7 +231,7 @@ export function registerAdmin(appRaw) {
     { title: 'Promo videos (Gemini Flash script + video)', fields: [['video_plan', 'Plan that unlocks promo videos', 'select', [['store', 'Full store plan'], ['ai', 'AI plan'], ['basic', 'Basic plan']]],
       ['video_mode', 'Video maker', 'select', [['slideshow', 'Photo slideshow from the shop’s own photos (free, instant)'], ['veo', 'Google Veo AI video (paid by Google, a few minutes)']]],
       ['veo_model', 'Veo model name'], ['video_daily_limit', 'Videos per owner per day', 'number']] },
-    { title: 'Voice desk (Gemini Live, speech to speech)', fields: [['gemini_live_model', 'Gemini Live model (uses the Gemini API key above)'], ['live_voice', 'Voice name (optional, e.g. Kore, Aoede)'],
+    { title: 'Voice desk (Gemini Live, speech to speech)', fields: [['gemini_live_model', 'Gemini Live model (uses the Gemini API key above)'], ['live_voice', 'Voice name (default Kore, a woman's voice matching the on-screen picture; e.g. Aoede)'],
       ['live_sessions_per_day', 'Max voice sessions per day', 'number'], ['live_max_minutes', 'Max minutes per session', 'number'], ['live_cost_per_min', 'Your cost per voice minute in Rs (optional, for the impact numbers)', 'number']] },
     { title: 'Payments (Razorpay)', fields: [['razorpay_key_id', 'Key ID'], ['razorpay_key_secret', 'Key secret', 'secret']] },
     { title: 'AI phone calls (Exotel + Google speech)', fields: [['exotel_sid', 'Exotel account SID'], ['exotel_api_key', 'Exotel API key', 'secret'], ['exotel_api_token', 'Exotel API token', 'secret'],

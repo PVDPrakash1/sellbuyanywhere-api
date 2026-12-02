@@ -277,7 +277,7 @@ function session(ws, ip) {
     Object.keys(st.form).forEach((k) => st.form[k] === undefined && delete st.form[k]);
 
     const system = systemPrompt({ mode: st.mode, lang: st.lang, user: st.user, cities: st.cities, cats: st.cats });
-    const voice = getSetting('live_voice');
+    const voice = getSetting('live_voice') || 'Kore';               // a woman's voice, to match Vaani's picture on screen
     const setup = (model) => ({ setup: {
       model: `models/${model}`,
       generationConfig: { responseModalities: ['AUDIO'], ...(voice && { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } }) },

@@ -173,6 +173,24 @@ export function registerRoutes(appRaw) {
     }
     res.json({ ok: true });
   });
+  // Self-service account deletion (required by the App Store and Google Play). Payment rows are kept for tax records but unlinked.
+  app.delete('/api/me', auth, limiter(5), async (req, res) => {
+    const u = req.user;
+    if (u.role === 'admin') return res.status(400).json({ error: 'Admin accounts cannot be deleted from here.' });
+    const row = await db.prepare('SELECT password_hash FROM users WHERE id=?').get(u.id);
+    if (!row || !bcrypt.compareSync(String(req.body?.password || ''), row.password_hash)) return res.status(400).json({ error: 'That password is not correct.' });
+    const ads = await db.prepare('SELECT image, images FROM listings WHERE user_id=? OR shop_id IN (SELECT id FROM shops WHERE user_id=?)').all(u.id, u.id);
+    await db.transaction(async (tx) => {
+      await tx.prepare('DELETE FROM videos WHERE user_id=?').run(u.id);
+      await tx.prepare('DELETE FROM listings WHERE user_id=? OR shop_id IN (SELECT id FROM shops WHERE user_id=?)').run(u.id, u.id);
+      await tx.prepare('DELETE FROM shops WHERE user_id=?').run(u.id);
+      await tx.prepare('UPDATE payments SET user_id=NULL WHERE user_id=?').run(u.id);
+      await tx.prepare('UPDATE voice_sessions SET user_id=NULL WHERE user_id=?').run(u.id);
+      await tx.prepare('DELETE FROM users WHERE id=?').run(u.id);
+    });
+    await Promise.resolve(rmFiles(ads.flatMap(imagesOf))).catch(() => {});
+    res.json({ ok: true });
+  });
 
   // ---------- Listings (ads) ----------
   app.get('/api/listings', async (req, res) => {
