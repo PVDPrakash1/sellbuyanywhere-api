@@ -7,7 +7,8 @@
     "dev": "node --watch index.js",
     "seed": "node seed.js",
     "build:client": "cd ../client && npm install && npm run build && rm -rf ../server/public && cp -r dist ../server/public",
-    "migrate-sqlite": "node scripts/sqlite-to-mysql.js"
+    "migrate-sqlite": "node scripts/sqlite-to-mysql.js",
+    "fetch-shops": "node scripts/fetch-places.js"
   },
   "engines": {
     "node": ">=18"

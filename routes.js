@@ -8,6 +8,7 @@ import { canVideoListing, canVideoShop, videoPlan, videoReady } from './video.js
 import { JWT_SECRET } from './config.js';
 import { aiEnabled, aiParseSearch, aiSuggestions, aiToEnglish, aiImageToQuery, aiDescribe, aiModerate, aiAsk, aiAssistant, aiShopIntake } from './ai.js';
 import { removeMedia, saveImages, safeApp, wrap, clean, normalizePhone, limiter, sendMail, randomPassword, siteUrl, isEmail, auth, optAuth, signToken, upload, memUpload } from './util.js';
+import { voiceReady } from './voice.js';
 
 export const PLAN_LABELS = { basic: 'Basic shop', ai: 'Shop + AI chat and recommendations', store: 'Full e-commerce + AI' };
 const regularPrice = (k) => Number(getSetting(`plan_${k}_price`)) || 0;
@@ -98,6 +99,8 @@ export function registerRoutes(appRaw) {
     premium: premium(),
     site: { name: getSetting('site_name'), email: getSetting('support_email'), phone: getSetting('support_phone'), address: getSetting('address') },
     aiEnabled: aiEnabled(),
+    liveEnabled: !!getSetting('gemini_api_key'),              // in-app AI call assistant (Gemini Live)
+    callsEnabled: voiceReady(),                                 // phone calls through Exotel
     video: { enabled: videoReady(), plan: videoPlan(), mode: getSetting('video_mode') || 'slideshow' },
   }));
   // Nearest supported city to the visitor's coordinates (used to pre-select the city from their location)
@@ -268,15 +271,15 @@ export function registerRoutes(appRaw) {
 
   // ---------- Shops ----------
   app.get('/api/shops', async (req, res) => {
-    const w = ["s.status='active'"], a = [];
+    const w = ["s.status IN ('active','unclaimed')"], a = [];
     if (req.query.city) { w.push('s.city = ?'); a.push(clean(req.query.city, 60)); }
     if (req.query.q) { w.push('(s.name LIKE ? OR s.description LIKE ?)'); a.push(`%${clean(req.query.q, 80)}%`, `%${clean(req.query.q, 80)}%`); }
-    res.json((await db.prepare(`SELECT s.id,s.name,s.slug,s.photo,s.city,s.address,s.description,s.plan,
-      (SELECT COUNT(*) FROM listings l WHERE l.shop_id=s.id AND l.status='active') AS cnt FROM shops s WHERE ${w.join(' AND ')} ORDER BY cnt DESC, s.id DESC LIMIT 60`).all(...a)).map(({ cnt, ...s }) => ({ ...s, count: cnt })));
+    res.json((await db.prepare(`SELECT s.id,s.name,s.slug,s.photo,s.city,s.address,s.description,s.plan,s.status,
+      (SELECT COUNT(*) FROM listings l WHERE l.shop_id=s.id AND l.status='active') AS cnt FROM shops s WHERE ${w.join(' AND ')} ORDER BY s.status='unclaimed', cnt DESC, s.id DESC LIMIT 60`).all(...a)).map(({ cnt, ...s }) => ({ ...s, count: cnt })));
   });
   app.get('/api/shops/:key', optAuth, async (req, res) => {
     const k = String(req.params.key);
-    const s = await db.prepare("SELECT id,user_id,name,slug,photo,city,address,description,phone,plan FROM shops WHERE (slug=? OR id=?) AND status='active' ORDER BY (slug=?) DESC LIMIT 1").get(k, /^\d+$/.test(k) ? Number(k) : 0, k);
+    const s = await db.prepare("SELECT id,user_id,name,slug,photo,city,address,description,phone,plan,status,source,source_url FROM shops WHERE (slug=? OR id=?) AND status IN ('active','unclaimed') ORDER BY (slug=?) DESC LIMIT 1").get(k, /^\d+$/.test(k) ? Number(k) : 0, k);
     if (!s) return res.status(404).json({ error: 'Shop not found.' });
     const { user_id, ...pub } = s;
     const mine = !!req.user && user_id === req.user.id;

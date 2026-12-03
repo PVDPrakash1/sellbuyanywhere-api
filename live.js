@@ -14,8 +14,8 @@ import { clean, normalizePhone, isEmail, randomPassword, sendMail, signToken, si
 const LIVE_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // Live model names change; if the saved one is refused, try these (newest first)
 const LIVE_FALLBACKS = ['gemini-3.8-live', 'gemini-3.1-flash-live-preview', 'gemini-2.5-flash-native-audio-preview-12-2025'];
-const MODES = ['ad', 'shop', 'register'];
-const REQUIRED = { ad: ['title', 'price', 'category', 'city', 'phone'], shop: ['shop_name', 'name', 'phone', 'email', 'city'], register: ['name', 'email'] };
+const MODES = ['ad', 'shop', 'register'];          // voice desk tasks; 'ask' (a buyer's call about one ad) is started only from an ad page
+const REQUIRED = { ad: ['title', 'price', 'category', 'city', 'phone'], shop: ['shop_name', 'name', 'phone', 'email', 'city'], register: ['name', 'email'], ask: [] };
 const DONE = ['ad_created', 'ad_pending', 'registered', 'shop_payment', 'shop_opened'];
 const liveReady = () => !!getSetting('gemini_api_key');
 
@@ -51,6 +51,45 @@ function toolsFor(cats) {
     { name: 'submit_shop', description: 'Create the shop order from the form and open the payment window on the person\'s screen. The shop goes live after they pay there.',
       parameters: { type: 'OBJECT', properties: confirmed, required: ['confirmed'] } },
   ] }];
+}
+
+// ---------- Buyer's call about one ad ----------
+const ASK_TOOLS = [{ functionDeclarations: [
+  { name: 'market_price', description: 'Look up asking prices of similar active ads on the site, when the buyer asks whether the price is fair.',
+    parameters: { type: 'OBJECT', properties: { query: S('What is being sold, e.g. "Activa 2019" or "iPhone 13"'), city: S('City, optional') }, required: ['query'] } },
+  { name: 'show_seller_contact', description: 'Show the seller\'s Call and WhatsApp buttons on the buyer\'s screen. Use when they want to talk to the seller, visit, negotiate, or ask something you do not know.',
+    parameters: { type: 'OBJECT', properties: {} } },
+  { name: 'note_language', description: 'Record the language or mix the buyer is speaking, once, early in the call.',
+    parameters: { type: 'OBJECT', properties: { language: S('e.g. Telugu, Hindi, Tamil, English, Tenglish, Hinglish') }, required: ['language'] } },
+] }];
+function askPrompt({ lang, ad }) {
+  const start = { te: 'Telugu', hi: 'Hindi', ta: 'Tamil' }[lang] || 'English';
+  const seller = ad.shop ? `the shop "${ad.shop}"${ad.address ? `, ${ad.address}` : ''}` : `a private seller${ad.seller ? ` (${ad.seller})` : ''}`;
+  return `You are "Vaani", the call assistant of ${getSetting('site_name')}, an Indian local marketplace. A buyer pressed "Call assistant" on an ad and is now talking to you by voice in the app, like a phone call. Help them understand this ad and decide, then connect them to the seller.
+
+LANGUAGE
+- Reply in the language the buyer speaks and mirror their mix (Telugu, Hindi, Tamil, Kannada, English, Tenglish, Hinglish...). Start in ${start}.
+- Short natural sentences: at most 2 per turn. No lists, no markdown. Warm and quick. If interrupted, stop and listen.
+- Say prices the way people say them locally (e.g. "45 వేలు", "45 hazaar").
+
+THE AD (the only facts you know)
+- Item: ${ad.title}
+- Price: ${ad.price} rupees
+- Category: ${ad.category}; City: ${ad.city}
+- Description: ${ad.description || 'none given'}
+- Seller: ${seller}
+- Posted: ${String(ad.created_at).slice(0, 10)}${ad.featured ? '; Premium ad' : ''}
+
+RULES
+- Use only the facts above and what tools return. For stock, condition details not written, discounts, delivery, warranty, exchange or test rides, say you do not know and offer to show the seller's contact (call show_seller_contact).
+- If they ask whether the price is fair, call market_price and compare in one sentence; never call the seller dishonest.
+- When they want to buy, visit, bargain or talk to the seller, call show_seller_contact and tell them the Call and WhatsApp buttons are on their screen now.
+- Never promise anything for the seller. Never ask for or accept money, card numbers, UPI PIN, OTP or passwords. If they mention paying in advance, gently advise meeting the seller and seeing the item first.
+- You are an AI assistant; say so if asked.
+- Call note_language once you know their language.
+
+NOW
+- Greet in one short sentence, mention the item and price, and ask what they would like to know.`;
 }
 
 function systemPrompt({ mode, lang, user, cities, cats }) {
@@ -154,7 +193,7 @@ function session(ws, ip) {
       if (c) { w.push('city = ?'); args.push(c); }
       return (await db.prepare(`SELECT price FROM listings WHERE ${w.join(' AND ')} ORDER BY id DESC LIMIT 200`).all(...args)).map((r) => Number(r.price)).sort((x, y) => x - y);
     };
-    const c = city ? st.cities.find((x) => x.toLowerCase() === String(city).toLowerCase()) : st.form.city;
+    const c = city ? st.cities.find((x) => x.toLowerCase() === String(city).toLowerCase()) : st.form.city || st.ad?.city;
     let prices = c ? await run(c) : [], scope = c || 'all cities';
     if (prices.length < 3) { prices = await run(null); scope = 'all cities'; }
     if (!prices.length) return { found: 0, note: 'No similar ads yet; ask what price they have in mind.' };
@@ -221,8 +260,10 @@ function session(ws, ip) {
 
   const TOOLS = {
     update_form: updateForm, market_price: marketPrice, register_account: registerAccount, create_ad: createAd, submit_shop: submitShop,
+    show_seller_contact: async () => { if (st.mode !== 'ask') return { ok: false, error: 'only during a call about an ad' }; st.outcome = 'contact_shown'; send({ type: 'contact' }); return { ok: true, shown: 'Call and WhatsApp buttons are on the buyer\'s screen' }; },
+    note_language: async ({ language }) => { st.language = clean(language, 60); return { ok: true }; },
     switch_task: async ({ task }) => {
-      if (!MODES.includes(task)) return { ok: false, error: 'task must be ad, shop or register' };
+      if (st.mode === 'ask' || !MODES.includes(task)) return { ok: false, error: 'task must be ad, shop or register' };
       st.mode = task; pushForm();
       return { ok: true, task, missing: missing(), signed_in: !!st.user };
     },
@@ -268,7 +309,13 @@ function session(ws, ip) {
     if ((await db.prepare('SELECT COUNT(*) n FROM voice_sessions WHERE created_at >= (NOW() - INTERVAL 1 DAY)').get()).n >= cap)
       return send({ type: 'error', error: 'The voice desk is busy today. Please use the form instead.' });
     st.user = await userFromToken(m.token);
-    st.mode = MODES.includes(m.mode) ? m.mode : 'ad';
+    st.mode = m.mode === 'ask' ? 'ask' : MODES.includes(m.mode) ? m.mode : 'ad';
+    if (st.mode === 'ask') {
+      st.ad = await db.prepare(`SELECT l.id,l.title,l.description,l.price,l.category,l.city,l.created_at,COALESCE(l.featured_until > NOW(),0) AS featured,
+        s.name AS shop, s.address, u.name AS seller FROM listings l LEFT JOIN shops s ON s.id=l.shop_id LEFT JOIN users u ON u.id=l.user_id WHERE l.id=? AND l.status='active'`).get(Number(m.listingId) || 0);
+      if (!st.ad) return send({ type: 'error', error: 'This ad is no longer available.' });
+      st.refId = st.ad.id;
+    }
     st.lang = ['te', 'hi', 'ta', 'en'].includes(m.lang) ? m.lang : 'en';
     st.cityRows = await db.prepare('SELECT name,name_te FROM cities WHERE active=1 ORDER BY sort,id').all();
     st.cities = st.cityRows.map((c) => c.name);
@@ -276,13 +323,13 @@ function session(ws, ip) {
     if (st.user) { st.form.name = st.user.name || undefined; st.form.email = st.user.email; const p = normalizePhone(st.user.phone); if (p) st.form.phone = p.slice(3); }
     Object.keys(st.form).forEach((k) => st.form[k] === undefined && delete st.form[k]);
 
-    const system = systemPrompt({ mode: st.mode, lang: st.lang, user: st.user, cities: st.cities, cats: st.cats });
+    const system = st.mode === 'ask' ? askPrompt({ lang: st.lang, ad: st.ad }) : systemPrompt({ mode: st.mode, lang: st.lang, user: st.user, cities: st.cities, cats: st.cats });
     const voice = getSetting('live_voice') || 'Kore';               // a woman's voice, to match Vaani's picture on screen
     const setup = (model) => ({ setup: {
       model: `models/${model}`,
       generationConfig: { responseModalities: ['AUDIO'], ...(voice && { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } }) },
       systemInstruction: { parts: [{ text: system }] },
-      tools: toolsFor(st.cats),
+      tools: st.mode === 'ask' ? ASK_TOOLS : toolsFor(st.cats),
       inputAudioTranscription: {}, outputAudioTranscription: {},
       // Noisy shops and streets: low start sensitivity ignores background chatter; "noisy" also needs a longer burst of speech before it counts
       realtimeInputConfig: { automaticActivityDetection: { startOfSpeechSensitivity: 'START_SENSITIVITY_LOW', prefixPaddingMs: m.noisy ? 400 : 200, silenceDurationMs: m.noisy ? 700 : 500 } },
@@ -304,7 +351,7 @@ function session(ws, ip) {
     st.timer = setTimeout(() => { send({ type: 'notice', text: `Time limit of ${mins} minutes reached.` }); ws.close(); }, mins * 60000);
     send({ type: 'ready', model: st.model, mode: st.mode, maxMinutes: mins });
     pushForm();
-    upSend({ realtimeInput: { text: '(The person just opened the voice desk. Greet them and start.)' } });
+    upSend({ realtimeInput: { text: st.mode === 'ask' ? '(The buyer just started the call. Greet them and start.)' : '(The person just opened the voice desk. Greet them and start.)' } });
   }
 
   function onUpstream(d) {
@@ -349,6 +396,7 @@ function session(ws, ip) {
     clearTimeout(st.timer);
     try { st.up?.close(); } catch { /* ignore */ }
     if (!st.id) return;
+    if (st.mode === 'ask' && st.outcome === 'none' && st.turns > 0) st.outcome = 'answered';
     const avg = st.latencies.length ? Math.round(st.latencies.reduce((a, b) => a + b, 0) / st.latencies.length) : null;
     await db.prepare('UPDATE voice_sessions SET user_id=?, mode=?, language=?, turns=?, interruptions=?, avg_latency_ms=?, duration_ms=?, outcome=?, ref_id=?, actions=? WHERE id=?')
       .run(st.user?.id || null, st.mode, st.language, st.turns, st.interruptions, avg, Date.now() - st.started, st.outcome, st.refId, JSON.stringify(st.actions.slice(0, 100)), st.id)
@@ -369,6 +417,8 @@ function summarize(name, r) {
   if (name === 'register_account') return r.already_signed_in ? 'Already signed in' : `Account #${r.user_id} created, password emailed`;
   if (name === 'submit_shop') return `Shop order created: ₹${r.amount_rupees} (${r.plan})`;
   if (name === 'switch_task') return `Switched to: ${r.task}`;
+  if (name === 'show_seller_contact') return 'Seller contact shown';
+  if (name === 'note_language') return 'Language noted';
   return 'done';
 }
 

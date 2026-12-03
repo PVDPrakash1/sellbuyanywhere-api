@@ -98,7 +98,7 @@ const SCHEMA = [
 const CATS = [['Electronics', 'ఎలక్ట్రానిక్స్', '📱'], ['Vehicles', 'వాహనాలు', '🚗'], ['Furniture', 'ఫర్నిచర్', '🛋️'], ['Fashion', 'ఫ్యాషన్', '👗'],
   ['Jobs', 'ఉద్యోగాలు', '💼'], ['Real Estate', 'ఇళ్లు & స్థలాలు', '🏠'], ['Services', 'సేవలు', '🔧'], ['Books', 'పుస్తకాలు', '📚'],
   ['Sports', 'క్రీడలు', '⚽'], ['Others', 'ఇతరాలు', '🎁']];
-const CITIES = [['Hyderabad', 'హైదరాబాద్', 'Telangana', 17.385, 78.4867], ['Vijayawada', 'విజయవాడ', 'Andhra Pradesh', 16.5062, 80.648], ['Visakhapatnam', 'విశాఖపట్నం', 'Andhra Pradesh', 17.6868, 83.2185],
+export const CITIES = [['Hyderabad', 'హైదరాబాద్', 'Telangana', 17.385, 78.4867], ['Vijayawada', 'విజయవాడ', 'Andhra Pradesh', 16.5062, 80.648], ['Visakhapatnam', 'విశాఖపట్నం', 'Andhra Pradesh', 17.6868, 83.2185],
   ['Warangal', 'వరంగల్', 'Telangana', 17.9689, 79.5941], ['Guntur', 'గుంటూరు', 'Andhra Pradesh', 16.3067, 80.4365], ['Tirupati', 'తిరుపతి', 'Andhra Pradesh', 13.6288, 79.4192],
   ['Nellore', 'నెల్లూరు', 'Andhra Pradesh', 14.4426, 79.9865], ['Karimnagar', 'కరీంనగర్', 'Telangana', 18.4392, 79.1288], ['Kakinada', 'కాకినాడ', 'Andhra Pradesh', 16.9891, 82.2475],
   ['Rajahmundry', 'రాజమండ్రి', 'Andhra Pradesh', 17.0005, 81.804], ['Kurnool', 'కర్నూలు', 'Andhra Pradesh', 15.8281, 78.0373], ['Bengaluru', 'బెంగళూరు', 'Karnataka', 12.9716, 77.5946],
@@ -118,9 +118,9 @@ export const DEFAULTS = {
   razorpay_key_id: '', razorpay_key_secret: '',
   exotel_sid: '', exotel_api_key: '', exotel_api_token: '', exotel_subdomain: 'api.exotel.com', exotel_caller_id: '', exotel_flow_id: '', exotel_flow_url: '',
   gemini_live_model: 'gemini-3.8-live', live_voice: '', live_sessions_per_day: '300', live_max_minutes: '8', live_cost_per_min: '',
-  google_cloud_key: '', tts_voice: 'te-IN-Standard-A', calls_per_day_max: '200', call_time_limit: '180',
+  google_cloud_key: '', google_places_key: '', tts_voice: 'te-IN-Standard-A', calls_per_day_max: '200', call_time_limit: '180',
 };
-export const SECRET_KEYS = new Set(['llama_api_key', 'gemini_api_key', 'anthropic_api_key', 'razorpay_key_secret', 'exotel_api_key', 'exotel_api_token', 'google_cloud_key']);
+export const SECRET_KEYS = new Set(['llama_api_key', 'gemini_api_key', 'anthropic_api_key', 'razorpay_key_secret', 'exotel_api_key', 'exotel_api_token', 'google_cloud_key', 'google_places_key']);
 const KEY = crypto.createHash('sha256').update(JWT_SECRET).digest();
 const enc = (t) => { const iv = crypto.randomBytes(12); const c = crypto.createCipheriv('aes-256-gcm', KEY, iv); const d = Buffer.concat([c.update(t, 'utf8'), c.final()]);
   return 'enc:' + [iv, c.getAuthTag(), d].map((b) => b.toString('base64')).join(':'); };
@@ -166,6 +166,8 @@ async function addColumn(table, col, ddl) {
 export async function cleanupStale() {
   const old = await db.prepare("SELECT id, meta FROM payments WHERE kind='shop' AND status='created' AND created_at < (NOW() - INTERVAL 2 DAY)").all();
   for (const p of old) { try { const m = JSON.parse(p.meta || '{}'); if (m.photo) await removeMedia([m.photo]); } catch { /* ignore */ } await db.prepare('DELETE FROM payments WHERE id=?').run(p.id); }
+  // Google Maps Platform terms limit how long Places content may be kept: drop unclaimed Google shops not refreshed for 30 days (run `npm run fetch-shops` monthly to refresh)
+  await db.prepare("DELETE FROM shops WHERE source='google' AND status='unclaimed' AND fetched_at < (NOW() - INTERVAL 30 DAY)").run();
 }
 
 // ---- Start-up: connect, create tables, insert defaults once, load settings ----
@@ -175,6 +177,12 @@ export async function initDb() {
   for (const sql of SCHEMA) await db.exec(sql);
   await addColumn('shops', 'photo', "VARCHAR(255) NOT NULL DEFAULT ''");          // older databases
   await addColumn('shops', 'slug', 'VARCHAR(120) NULL');
+  await addColumn('shops', 'source', "VARCHAR(20) NOT NULL DEFAULT ''");          // 'google' for shops fetched by scripts/fetch-places.js
+  await addColumn('shops', 'source_id', 'VARCHAR(255) NULL');
+  await addColumn('shops', 'source_url', "VARCHAR(500) NOT NULL DEFAULT ''");
+  await addColumn('shops', 'fetched_at', 'DATETIME NULL');
+  if (!(await db.prepare("SELECT 1 x FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'shops' AND INDEX_NAME = 'uq_shop_source'").get()))
+    await db.exec('ALTER TABLE shops ADD UNIQUE KEY uq_shop_source (source, source_id)');
   if (!(await db.prepare("SELECT 1 x FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'shops' AND INDEX_NAME = 'uq_shop_slug'").get()))
     await db.exec('ALTER TABLE shops ADD UNIQUE KEY uq_shop_slug (slug)');
   for (const s of await db.prepare('SELECT id, name FROM shops WHERE slug IS NULL').all()) await db.prepare('UPDATE shops SET slug = ? WHERE id = ?').run(await uniqueSlug(s.name, s.id), s.id);

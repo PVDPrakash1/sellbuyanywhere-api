@@ -112,8 +112,16 @@ export function registerAdmin(appRaw) {
     let photo = s.photo;
     if (req.file) { photo = (await saveImages([req.file]))[0]; if (s.photo) await removeMedia([s.photo]); }
     const slug = slugify(b.slug) && slugify(b.slug) !== s.slug ? await uniqueSlug(slugify(b.slug), s.id) : s.slug;
-    (await db.prepare('UPDATE shops SET photo=?,slug=?,name=?,city=?,phone=?,address=?,description=?,plan=?,status=? WHERE id=?').run(photo, slug, clean(b.name, 100) || s.name, clean(b.city, 60) || s.city,
-      normalizePhone(b.phone) || s.phone, b.address === undefined ? s.address : clean(b.address, 300), b.description === undefined ? s.description : clean(b.description, 500), PLAN_LABELS[b.plan] ? b.plan : s.plan, b.status === 'suspended' ? 'suspended' : 'active', s.id));
+    // Claiming a directory shop: put the real owner's email here (they must have an account) and the shop becomes theirs and active
+    let userId = s.user_id, status = ['active', 'suspended', 'unclaimed'].includes(b.status) ? b.status : s.status;
+    const ownerEmail = clean(b.owner_email, 120).toLowerCase();
+    if (ownerEmail) {
+      const o = await db.prepare('SELECT id FROM users WHERE email=?').get(ownerEmail);
+      if (!o) return res.status(400).json({ error: `No account with the email ${ownerEmail}. Ask the owner to register first, then try again.` });
+      if (o.id !== s.user_id) { userId = o.id; if (status === 'unclaimed') status = 'active'; }
+    }
+    (await db.prepare('UPDATE shops SET user_id=?,photo=?,slug=?,name=?,city=?,phone=?,address=?,description=?,plan=?,status=? WHERE id=?').run(userId, photo, slug, clean(b.name, 100) || s.name, clean(b.city, 60) || s.city,
+      normalizePhone(b.phone) || clean(b.phone, 20) || s.phone, b.address === undefined ? s.address : clean(b.address, 300), b.description === undefined ? s.description : clean(b.description, 500), PLAN_LABELS[b.plan] ? b.plan : s.plan, status, s.id));
     res.json({ ok: true });
   });
   app.delete('/api/admin/shops/:id', ...A, async (req, res) => {
@@ -233,6 +241,7 @@ export function registerAdmin(appRaw) {
       ['veo_model', 'Veo model name'], ['video_daily_limit', 'Videos per owner per day', 'number']] },
     { title: 'Voice desk (Gemini Live, speech to speech)', fields: [['gemini_live_model', 'Gemini Live model (uses the Gemini API key above)'], ['live_voice', 'Voice name (default Kore, a woman\'s voice matching the on-screen picture; e.g. Aoede)'],
       ['live_sessions_per_day', 'Max voice sessions per day', 'number'], ['live_max_minutes', 'Max minutes per session', 'number'], ['live_cost_per_min', 'Your cost per voice minute in Rs (optional, for the impact numbers)', 'number']] },
+    { title: 'Shop directory (Google Places)', fields: [['google_places_key', 'Google Places API key (Places API (New); blank uses the Google Cloud key). Run npm run fetch-shops on the server.', 'secret']] },
     { title: 'Payments (Razorpay)', fields: [['razorpay_key_id', 'Key ID'], ['razorpay_key_secret', 'Key secret', 'secret']] },
     { title: 'AI phone calls (Exotel + Google speech)', fields: [['exotel_sid', 'Exotel account SID'], ['exotel_api_key', 'Exotel API key', 'secret'], ['exotel_api_token', 'Exotel API token', 'secret'],
       ['exotel_subdomain', 'Exotel API host (api.exotel.com or api.in.exotel.com)'], ['exotel_caller_id', 'ExoPhone (caller ID)'], ['exotel_flow_id', 'Voicebot flow (app) ID'],
