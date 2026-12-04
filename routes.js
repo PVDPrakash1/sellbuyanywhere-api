@@ -139,6 +139,20 @@ export function registerRoutes(appRaw) {
     const id = (await db.prepare("INSERT INTO users (email,password_hash,role,name,phone) VALUES (?,?,'user',?,?)").run(email, bcrypt.hashSync(pw, 10), clean(req.body.name, 80), phone)).lastInsertRowid;
     res.status(201).json({ token: signToken({ id, email }), role: 'user' });
   });
+  // Welcome popup: name + mobile + email, no password typed. A unique password is generated, emailed, and the visitor is signed in.
+  app.post('/api/auth/quick', limiter(10), async (req, res) => {
+    const name = clean(req.body.name, 80), email = clean(req.body.email, 120).toLowerCase(), phone = normalizePhone(req.body.phone);
+    const goal = req.body.goal === 'shop' ? 'shop' : 'ad';
+    if (!name || !phone || !isEmail(email)) return res.status(400).json({ error: 'Enter your name, a 10-digit mobile number and a valid email.' });
+    if (await db.prepare('SELECT 1 x FROM users WHERE email=?').get(email)) return res.status(409).json({ error: 'You already have an account with this email. Please sign in.', exists: true });
+    let pw;
+    do pw = randomPassword(); while (pw.length < 8 || !/\d/.test(pw));           // 8 characters with at least one digit
+    const id = (await db.prepare("INSERT INTO users (email,password_hash,role,name,phone) VALUES (?,?,'user',?,?)").run(email, bcrypt.hashSync(pw, 10), name, phone)).lastInsertRowid;
+    const site = getSetting('site_name'), next = goal === 'shop' ? '/open-shop' : '/post';
+    sendMail(email, `Welcome to ${site}, ${name}!`, `Hi ${name},\n\nYour ${site} account is ready.\n\nEmail: ${email}\nMobile: ${phone}\nPassword: ${pw}\n\nSign in any time: ${siteUrl()}/login\n` +
+      `${goal === 'shop' ? 'Open your shop' : 'Post your first ad'}: ${siteUrl()}${next}\n\nYou can change this password after signing in. If you did not sign up, reply to this email and we will remove the account.\n\nThanks,\n${site}`);
+    res.status(201).json({ token: signToken({ id, email }), role: 'user', next });
+  });
   app.post('/api/auth/login', limiter(30), async (req, res) => {
     const u = (await db.prepare('SELECT * FROM users WHERE email=?').get(clean(req.body.email, 120).toLowerCase()));
     if (!u || !bcrypt.compareSync(String(req.body.password || ''), u.password_hash)) return res.status(401).json({ error: 'Email or password is incorrect.' });
