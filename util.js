@@ -21,10 +21,12 @@ const mailer = process.env.SMTP_HOST
   ? nodemailer.createTransport({ host: process.env.SMTP_HOST, port: Number(process.env.SMTP_PORT || 587),
       auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined })
   : null;
-export async function sendMail(to, subject, text) {
-  if (!mailer) return console.log(`--- EMAIL to ${to} (SMTP not configured) ---\n${subject}\n${text}\n---`);
-  try { await mailer.sendMail({ from: process.env.MAIL_FROM || 'SellBuyAnywhere <no-reply@sellbuyanywhere.com>', to, subject, text }); }
-  catch (e) { console.error('Mail failed:', e.message); }
+export const mailReady = () => !!mailer;
+// Returns true when the mail server accepted the message
+export async function sendMail(to, subject, text, extra = {}) {
+  if (!mailer) { console.log(`--- EMAIL to ${to} (SMTP not configured) ---\n${subject}\n${text}\n---`); return false; }
+  try { await mailer.sendMail({ from: process.env.MAIL_FROM || 'SellBuyAnywhere <no-reply@sellbuyanywhere.com>', to, subject, text, ...extra }); return true; }
+  catch (e) { console.error('Mail failed:', e.message); return false; }
 }
 
 // ---- Auth ----

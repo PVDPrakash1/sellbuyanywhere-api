@@ -137,7 +137,8 @@ export function registerRoutes(appRaw) {
     if (!isEmail(email) || pw.length < 6 || !clean(req.body.name)) return res.status(400).json({ error: 'Enter your name, a valid email and a password of at least 6 characters.' });
     if ((await db.prepare('SELECT 1 FROM users WHERE email=?').get(email))) return res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
     const phone = normalizePhone(req.body.phone) || '';
-    const id = (await db.prepare("INSERT INTO users (email,password_hash,role,name,phone) VALUES (?,?,'user',?,?)").run(email, bcrypt.hashSync(pw, 10), clean(req.body.name, 80), phone)).lastInsertRowid;
+    const wa = req.body.wa_optin && phone ? 1 : 0;
+    const id = (await db.prepare("INSERT INTO users (email,password_hash,role,name,phone,wa_optin,wa_optin_at) VALUES (?,?,'user',?,?,?,IF(?,NOW(),NULL))").run(email, bcrypt.hashSync(pw, 10), clean(req.body.name, 80), phone, wa, wa)).lastInsertRowid;
     res.status(201).json({ token: signToken({ id, email }), role: 'user' });
   });
   // Welcome popup: name + mobile + email, no password typed. A unique password is generated, emailed, and the visitor is signed in.
@@ -148,7 +149,8 @@ export function registerRoutes(appRaw) {
     if (await db.prepare('SELECT 1 x FROM users WHERE email=?').get(email)) return res.status(409).json({ error: 'You already have an account with this email. Please sign in.', exists: true });
     let pw;
     do pw = randomPassword(); while (pw.length < 8 || !/\d/.test(pw));           // 8 characters with at least one digit
-    const id = (await db.prepare("INSERT INTO users (email,password_hash,role,name,phone) VALUES (?,?,'user',?,?)").run(email, bcrypt.hashSync(pw, 10), name, phone)).lastInsertRowid;
+    const wa = req.body.wa_optin ? 1 : 0;                                         // only when the visitor ticked the box themselves
+    const id = (await db.prepare("INSERT INTO users (email,password_hash,role,name,phone,wa_optin,wa_optin_at) VALUES (?,?,'user',?,?,?,IF(?,NOW(),NULL))").run(email, bcrypt.hashSync(pw, 10), name, phone, wa, wa)).lastInsertRowid;
     const site = getSetting('site_name'), next = goal === 'shop' ? '/open-shop' : '/post';
     sendMail(email, `Welcome to ${site}, ${name}!`, `Hi ${name},\n\nYour ${site} account is ready.\n\nEmail: ${email}\nMobile: ${phone}\nPassword: ${pw}\n\nSign in any time: ${siteUrl()}/login\n` +
       `${goal === 'shop' ? 'Open your shop' : 'Post your first ad'}: ${siteUrl()}${next}\n\nYou can change this password after signing in. If you did not sign up, reply to this email and we will remove the account.\n\nThanks,\n${site}`);
@@ -179,12 +181,18 @@ export function registerRoutes(appRaw) {
   });
   app.get('/api/me', auth, async (req, res) => {
     const { id, email, role, name, phone } = req.user;
-    res.json({ id, email, role, name, phone, shops: (await db.prepare('SELECT * FROM shops WHERE user_id=?').all(id)) });
+    const o = await db.prepare('SELECT wa_optin, email_optout FROM users WHERE id=?').get(id);
+    res.json({ id, email, role, name, phone, wa_optin: !!o?.wa_optin, email_offers: !o?.email_optout, shops: (await db.prepare('SELECT * FROM shops WHERE user_id=?').all(id)) });
   });
   app.patch('/api/me', auth, async (req, res) => {
     const phone = req.body.phone ? normalizePhone(req.body.phone) : '';
     if (req.body.phone && !phone) return res.status(400).json({ error: 'Enter a valid 10-digit mobile number.' });
     (await db.prepare('UPDATE users SET name=?, phone=? WHERE id=?').run(clean(req.body.name, 80), phone, req.user.id));
+    if (req.body.wa_optin !== undefined) {
+      const wa = req.body.wa_optin && phone ? 1 : 0;
+      (await db.prepare('UPDATE users SET wa_optin=?, wa_optin_at=IF(?, COALESCE(IF(wa_optin=1, wa_optin_at, NULL), NOW()), NULL) WHERE id=?').run(wa, wa, req.user.id));
+    }
+    if (req.body.email_offers !== undefined) (await db.prepare('UPDATE users SET email_optout=? WHERE id=?').run(req.body.email_offers ? 0 : 1, req.user.id));
     if (req.body.password) {
       if (String(req.body.password).length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
       (await db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(bcrypt.hashSync(String(req.body.password), 10), req.user.id));
@@ -204,6 +212,7 @@ export function registerRoutes(appRaw) {
       await tx.prepare('DELETE FROM shops WHERE user_id=?').run(u.id);
       await tx.prepare('UPDATE payments SET user_id=NULL WHERE user_id=?').run(u.id);
       await tx.prepare('UPDATE voice_sessions SET user_id=NULL WHERE user_id=?').run(u.id);
+      await tx.prepare('DELETE FROM promo_log WHERE user_id=?').run(u.id);
       await tx.prepare('DELETE FROM users WHERE id=?').run(u.id);
     });
     await Promise.resolve(rmFiles(ads.flatMap(imagesOf))).catch(() => {});

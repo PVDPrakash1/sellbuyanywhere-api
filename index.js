@@ -14,6 +14,7 @@ import { registerLive, attachLiveSocket } from './live.js';
 import { startBackups } from './backup.js';
 import { registerVideo, resumeVideoJobs } from './video.js';
 import { registerAmazon, refreshPrices } from './amazon.js';
+import { registerPromote } from './promote.js';
 import { safeApp } from './util.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -34,7 +35,7 @@ const app = express();
 app.set('trust proxy', 1);
 app.use(helmet({ contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors());
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { if (req.url.startsWith('/api/wa/')) req.rawBody = buf; } }));   // raw body: WhatsApp webhook signature
 app.use(express.urlencoded({ extended: false }));
 if (fs.existsSync(UPLOADS_DIR)) app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '7d' }));   // photos uploaded before the MySQL version
 const safe = safeApp(app);
@@ -65,6 +66,7 @@ registerVoice(app);
 registerLive(app);
 registerVideo(app);
 registerAmazon(app);
+registerPromote(app);
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found.' }));
 
 // Built React site: CLIENT_DIST, ./public, ./client/dist or ../client/dist

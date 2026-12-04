@@ -88,6 +88,7 @@ export function registerAdmin(appRaw) {
     await db.transaction(async (tx) => {
       (await tx.prepare('DELETE FROM listings WHERE user_id=? OR shop_id IN (SELECT id FROM shops WHERE user_id=?)').run(req.params.id, req.params.id));
       (await tx.prepare('DELETE FROM shops WHERE user_id=?').run(req.params.id));
+      (await tx.prepare('DELETE FROM promo_log WHERE user_id=?').run(req.params.id));
       (await tx.prepare('DELETE FROM users WHERE id=?').run(req.params.id));
     });
     res.json({ ok: true });
@@ -246,6 +247,11 @@ export function registerAdmin(appRaw) {
     { title: 'Amazon affiliate', fields: [['amazon_tag', 'Associates tag (e.g. yourname-21); added to every Amazon link'],
       ['amazon_marketplace', 'Amazon store', 'select', [['www.amazon.in', 'amazon.in (India)'], ['www.amazon.com', 'amazon.com (USA)'], ['www.amazon.co.uk', 'amazon.co.uk (UK)']]],
       ['amazon_access_key', 'Product Advertising API access key (optional; fills titles, pictures and live prices)'], ['amazon_secret_key', 'Product Advertising API secret key', 'secret']] },
+    { title: 'WhatsApp promotions (Meta Cloud API)', fields: [['wa_token', 'Access token (System User token from Meta Business settings)', 'secret'],
+      ['wa_phone_id', 'Phone number ID (WhatsApp > API Setup)'], ['wa_template', 'Approved Marketing template name (e.g. open_shop_promo)'],
+      ['wa_template_lang', 'Template language code (en, en_US or te)'], ['wa_template_vars', 'Template variables in order, comma separated: name, city, link (blank if the template has none)'],
+      ['wa_daily_max', 'Max WhatsApp promotions per 24 hours (250 until Meta verifies your business)', 'number'], ['wa_api_version', 'Graph API version'],
+      ['wa_verify_token', 'Webhook verify token (any secret word; the same in Meta webhook settings)'], ['wa_app_secret', 'Meta app secret (checks that webhook calls really come from Meta)', 'secret']] },
     { title: 'Payments (Razorpay)', fields: [['razorpay_key_id', 'Key ID'], ['razorpay_key_secret', 'Key secret', 'secret']] },
     { title: 'AI phone calls (Exotel + Google speech)', fields: [['exotel_sid', 'Exotel account SID'], ['exotel_api_key', 'Exotel API key', 'secret'], ['exotel_api_token', 'Exotel API token', 'secret'],
       ['exotel_subdomain', 'Exotel API host (api.exotel.com or api.in.exotel.com)'], ['exotel_caller_id', 'ExoPhone (caller ID)'], ['exotel_flow_id', 'Voicebot flow (app) ID'],

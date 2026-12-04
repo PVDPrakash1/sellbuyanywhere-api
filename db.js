@@ -92,6 +92,9 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS voice_sessions (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT NULL, mode VARCHAR(20) NOT NULL, model VARCHAR(80) NOT NULL DEFAULT '', language VARCHAR(60) NOT NULL DEFAULT '',
     turns INT NOT NULL DEFAULT 0, interruptions INT NOT NULL DEFAULT 0, avg_latency_ms INT NULL, duration_ms INT NOT NULL DEFAULT 0, outcome VARCHAR(30) NOT NULL DEFAULT 'open', ref_id INT NULL,
     actions TEXT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, KEY idx_vs_created (created_at)) ${T}`,
+  `CREATE TABLE IF NOT EXISTS promo_log (id INT AUTO_INCREMENT PRIMARY KEY, campaign VARCHAR(60) NOT NULL, user_id INT NOT NULL, channel VARCHAR(10) NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'sent', msg_id VARCHAR(120) NULL, detail VARCHAR(300) NOT NULL DEFAULT '', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_promo (campaign, user_id, channel), KEY idx_promo_msg (msg_id), KEY idx_promo_time (channel, created_at)) ${T}`,
   `CREATE TABLE IF NOT EXISTS media (id INT AUTO_INCREMENT PRIMARY KEY, mime VARCHAR(60) NOT NULL, data MEDIUMBLOB NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ${T}`,
 ];
 
@@ -118,9 +121,9 @@ export const DEFAULTS = {
   razorpay_key_id: '', razorpay_key_secret: '',
   exotel_sid: '', exotel_api_key: '', exotel_api_token: '', exotel_subdomain: 'api.exotel.com', exotel_caller_id: '', exotel_flow_id: '', exotel_flow_url: '',
   gemini_live_model: 'gemini-3.8-live', live_voice: '', live_sessions_per_day: '300', live_max_minutes: '8', live_cost_per_min: '',
-  google_cloud_key: '', google_places_key: '', amazon_tag: '', amazon_marketplace: 'www.amazon.in', amazon_access_key: '', amazon_secret_key: '', tts_voice: 'te-IN-Standard-A', calls_per_day_max: '200', call_time_limit: '180',
+  google_cloud_key: '', google_places_key: '', amazon_tag: '', amazon_marketplace: 'www.amazon.in', amazon_access_key: '', amazon_secret_key: '', wa_token: '', wa_phone_id: '', wa_template: '', wa_template_lang: 'en', wa_template_vars: 'name', wa_api_version: 'v24.0', wa_verify_token: '', wa_app_secret: '', wa_daily_max: '250', tts_voice: 'te-IN-Standard-A', calls_per_day_max: '200', call_time_limit: '180',
 };
-export const SECRET_KEYS = new Set(['llama_api_key', 'gemini_api_key', 'anthropic_api_key', 'razorpay_key_secret', 'exotel_api_key', 'exotel_api_token', 'google_cloud_key', 'google_places_key', 'amazon_secret_key']);
+export const SECRET_KEYS = new Set(['llama_api_key', 'gemini_api_key', 'anthropic_api_key', 'razorpay_key_secret', 'exotel_api_key', 'exotel_api_token', 'google_cloud_key', 'google_places_key', 'amazon_secret_key', 'wa_token', 'wa_app_secret']);
 const KEY = crypto.createHash('sha256').update(JWT_SECRET).digest();
 const enc = (t) => { const iv = crypto.randomBytes(12); const c = crypto.createCipheriv('aes-256-gcm', KEY, iv); const d = Buffer.concat([c.update(t, 'utf8'), c.final()]);
   return 'enc:' + [iv, c.getAuthTag(), d].map((b) => b.toString('base64')).join(':'); };
@@ -184,6 +187,9 @@ export async function initDb() {
   await addColumn('listings', 'source', "VARCHAR(20) NOT NULL DEFAULT ''");       // 'amazon' for products added from Admin > Amazon
   await addColumn('listings', 'source_id', 'VARCHAR(40) NULL');                    // ASIN
   await addColumn('listings', 'price_updated_at', 'DATETIME NULL');               // when the price last came from Amazon's API
+  await addColumn('users', 'wa_optin', 'TINYINT(1) NOT NULL DEFAULT 0');           // ticked "Send me offers on WhatsApp" (or replied START)
+  await addColumn('users', 'wa_optin_at', 'DATETIME NULL');
+  await addColumn('users', 'email_optout', 'TINYINT(1) NOT NULL DEFAULT 0');       // clicked Unsubscribe in a promotional email
   if (!(await db.prepare("SELECT 1 x FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'shops' AND INDEX_NAME = 'uq_shop_source'").get()))
     await db.exec('ALTER TABLE shops ADD UNIQUE KEY uq_shop_source (source, source_id)');
   if (!(await db.prepare("SELECT 1 x FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'shops' AND INDEX_NAME = 'uq_shop_slug'").get()))
