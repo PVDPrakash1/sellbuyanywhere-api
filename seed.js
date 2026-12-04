@@ -2,6 +2,7 @@
 // Run: npm run seed      Start over: npm run seed -- --reset      DEMO ONLY: never run this on your live database.
 import bcrypt from 'bcryptjs';
 import { db, addMedia, initDb, pool } from './db.js';
+import { pictureSvg, bannerSvg, shops, people, banners } from './seed-data.js';
 
 await initDb();
 if (process.argv.includes('--reset')) {
@@ -10,48 +11,9 @@ if (process.argv.includes('--reset')) {
 if (await db.prepare("SELECT 1 x FROM users WHERE email LIKE '%@demo.sellbuyanywhere.com'").get()) { console.log('Demo data already exists. Use `npm run seed -- --reset` to start over.'); await pool.end(); process.exit(0); }
 
 const PW = 'demo1234', ADMIN = ['admin@demo.sellbuyanywhere.com', 'admin1234'];
-const LOOK = { Electronics: ['#dbeafe', '#1e3a8a', '📱'], Vehicles: ['#fee2e2', '#7f1d1d', '🚗'], Furniture: ['#fef3c7', '#78350f', '🛋️'], Fashion: ['#fce7f3', '#831843', '👗'],
-  Jobs: ['#e0e7ff', '#312e81', '💼'], 'Real Estate': ['#dcfce7', '#14532d', '🏠'], Services: ['#ffedd5', '#7c2d12', '🔧'], Books: ['#f3e8ff', '#581c87', '📚'],
-  Sports: ['#cffafe', '#164e63', '⚽'], Others: ['#e5e7eb', '#1f2937', '🎁'] };
-const ICONS = [[/watch|smartwatch/i, '⌚'], [/strap/i, '⌚'], [/phone|redmi|galaxy|iphone/i, '📱'], [/charger|guard/i, '🔌'], [/saree|dupatta|kurta/i, '👘'], [/table|desk|chair/i, '🪑'], [/sofa/i, '🛋️'],
-  [/activa|jupiter|splendor|enfield/i, '🏍️'], [/flat|apartment|room/i, '🏠'], [/ac service|clean|plumb/i, '🛠️'], [/book|novel/i, '📚'], [/bat|racket|yoga/i, '🏏'], [/speaker/i, '🔊'], [/hub/i, '🔌'], [/delivery|assistant|tutor/i, '💼']];
-const xml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const svg = (s) => addMedia('image/svg+xml', Buffer.from(s));
-const picture = (t, c, view = 0) => { let [bg, fg, ic0] = LOOK[c] || LOOK.Others; if (view === 1) [bg, fg] = [fg, bg]; const ic = (ICONS.find(([re]) => re.test(t)) || [0, ic0])[1]; const label = ['', 'Side view', 'Close-up'][view] || t;
-  return svg(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><rect width="400" height="300" fill="${bg}"/><text x="200" y="165" font-size="110" text-anchor="middle">${ic}</text><text x="200" y="258" font-size="21" font-family="sans-serif" font-weight="700" fill="${fg}" text-anchor="middle">${xml((label || t).slice(0, 30))}</text></svg>`); };
+const picture = (t, c, view) => svg(pictureSvg(t, c, view));
 const gallery = async (t, c, premium) => [await picture(t, c, 0), await picture(t, c, 1), ...(premium ? [await picture(t, c, 2)] : [])];
-const banner = (a, b, bg, fg) => svg(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 180"><rect width="600" height="180" rx="12" fill="${bg}"/><text x="30" y="85" font-size="34" font-family="sans-serif" font-weight="800" fill="${fg}">${xml(a)}</text><text x="30" y="125" font-size="20" font-family="sans-serif" fill="${fg}" opacity=".85">${xml(b)}</text></svg>`);
-
-// [title, description, price, category, premiumDays, buyLink]   (phone numbers are fake placeholders)
-const shops = [
-  ['ravi', 'Ravi', 'Ravi Watch House', 'Hyderabad', '9000000001', 'Abids Road', 'basic', 'Watches and straps since 1998.', [
-    ['Titan Classique Analog Watch', 'Slim steel case, leather strap, 1 year warranty.', 3495, 'Fashion', 7], ['Casio F-91W Digital Watch', 'Classic digital watch with alarm and stopwatch.', 1295, 'Fashion', 0, 'https://www.amazon.in/dp/B000GB0QOK?tag=yourtag-21'],
-    ['Fastrack Smartwatch', 'Bluetooth calling, heart-rate and sleep tracking.', 1999, 'Electronics'], ['Leather Watch Strap 20mm', 'Genuine leather, fits most analog watches.', 399, 'Fashion']]],
-  ['lakshmi', 'Lakshmi', 'Lakshmi Mobiles', 'Hyderabad', '9000000002', 'Koti', 'ai', 'New and refurbished phones with bill and warranty.', [
-    ['Redmi Note 13 (8GB/128GB)', 'Sealed box, GST bill included.', 15999, 'Electronics', 7], ['Samsung Galaxy M14', '6GB/128GB, 6000 mAh battery, 1 year warranty.', 11499, 'Electronics'],
-    ['20W Fast Charger', 'Type-C, BIS certified.', 499, 'Electronics'], ['Tempered Glass Screen Guard', 'Fits most Redmi and Samsung phones.', 149, 'Electronics']]],
-  ['meena', 'Meena', 'Meena Handlooms', 'Hyderabad', '9000000003', 'Pochampally Road', 'basic', 'Handwoven ikat sarees and cotton wear.', [
-    ['Pochampally Ikat Cotton Saree', 'Handwoven, 6.3 m with blouse piece.', 2800, 'Fashion', 7], ['Cotton Kurta Set', 'Block print, sizes M to XXL.', 1150, 'Fashion'], ['Handloom Dupatta', 'Soft cotton, natural dyes.', 650, 'Fashion']]],
-  ['srinivas', 'Srinivas', 'Srinivas Furniture Mart', 'Vijayawada', '9000000007', 'Benz Circle', 'ai', 'Solid wood furniture made to order.', [
-    ['Teak Wood 4-Seater Dining Table', 'Solid teak, polished finish, 4 chairs included.', 28500, 'Furniture'], ['3-Seater Fabric Sofa', 'Grey fabric, washable covers.', 17999, 'Furniture'], ['Study Table with Shelf', 'Engineered wood, walnut finish.', 4299, 'Furniture']]],
-  ['harsha', 'Harsha', 'Harsha Pre-Owned Bikes', 'Visakhapatnam', '9000000008', 'Dwaraka Nagar', 'store', 'Single-owner two wheelers with papers.', [
-    ['Honda Activa 6G (2021)', '18,000 km, single owner, papers clear.', 58000, 'Vehicles', 7], ['Royal Enfield Classic 350 (2019)', '32,000 km, new tyres, insurance valid.', 115000, 'Vehicles'], ['TVS Jupiter (2020)', '24,000 km, well maintained.', 49000, 'Vehicles']]],
-  ['sai', 'Sai', 'Sai Realty', 'Hyderabad', '9000000009', 'Madhapur', 'ai', 'Rentals and sales across Hyderabad.', [
-    ['2BHK Flat for Rent, Madhapur', 'Semi-furnished, 1100 sq ft, near metro.', 24000, 'Real Estate'], ['3BHK Apartment for Sale, Gachibowli', '1650 sq ft, gated community, 2 parking slots.', 9500000, 'Real Estate'], ['Single Room for Rent, Ameerpet', 'Attached bath, water included.', 7500, 'Real Estate']]],
-  ['swathi', 'Swathi', 'Swathi Home Services', 'Guntur', '9000000010', 'Brodipet', 'basic', 'Trusted home repair and cleaning.', [
-    ['AC Service and Gas Refill', 'Split or window AC, same-day visit.', 699, 'Services'], ['Home Deep Cleaning (2BHK)', 'Trained team, equipment included.', 3499, 'Services'], ['Plumber Visit', 'Leak and tap repairs, labour charge per visit.', 299, 'Services']]],
-  ['kavitha', 'Kavitha', 'Kavitha Books and Stationery', 'Tirupati', '9000000005', 'Tilak Road', 'basic', 'School books, novels and sports goods.', [
-    ['NCERT Class 10 Science', 'New, latest edition.', 150, 'Books'], ['Telugu Novel Collection (5 books)', 'Popular classics, good condition.', 600, 'Books'], ['Cricket Bat, English Willow', 'Full size, with grip and cover.', 3200, 'Sports']]],
-  ['arun', 'Arun', 'Arun Electronics', 'Bengaluru', '9000000004', 'SP Road', 'store', 'Audio, accessories and gadgets.', [
-    ['Bluetooth Speaker', '10 hour battery, water resistant.', 1799, 'Electronics'], ['Titan Edge Watch', 'Ultra-slim, sapphire glass.', 8995, 'Fashion'], ['USB-C Hub 6-in-1', 'HDMI, USB 3.0, SD card reader.', 1399, 'Electronics']]],
-  ['careers', 'Careers Point', 'Careers Point Staffing', 'Warangal', '9000000011', 'Hanamkonda', 'basic', 'Jobs for freshers and experienced.', [
-    ['Delivery Executive (monthly salary)', 'Own bike needed, fuel allowance, weekly payout.', 18000, 'Jobs'], ['Shop Assistant, Electronics Store', 'Freshers welcome, 6 days a week.', 15000, 'Jobs']]],
-];
-const people = [
-  ['ramesh', 'Ramesh', '9000000020', 'Hyderabad', [['Hero Splendor Plus (2018)', 'Good condition, 41,000 km, second owner.', 38000, 'Vehicles', 7], ['Wooden Study Chair', 'Used for one year.', 1200, 'Furniture']]],
-  ['anitha', 'Anitha', '9000000021', 'Vijayawada', [['Class 12 Maths and Physics Books', 'Complete set, neat.', 800, 'Books'], ['Badminton Racket Pair', 'Yonex, with cover.', 1500, 'Sports', 7]]],
-  ['venkat', 'Venkat', '9000000022', 'Hyderabad', [['iPhone 12 (128GB)', 'Battery health 86%, box and charger included.', 29500, 'Electronics'], ['Home Tutor Needed, Class 8', 'Maths and science, evenings, Kukatpally.', 6000, 'Jobs']]],
-];
 
 const user = (e, hash, role, n, ph = '') => db.prepare('INSERT INTO users (email,password_hash,role,name,phone) VALUES (?,?,?,?,?)').run(e, hash, role, n, ph);
 const addAd = async (uid, sid, [t, d, p, c, f, buy], city, phone) => {
@@ -70,13 +32,7 @@ for (const [e, n, phone, city, items] of people) {
   const uid = (await user(`${e}@demo.sellbuyanywhere.com`, hash, 'user', n, phone)).lastInsertRowid;
   for (const it of items) await addAd(uid, null, it, city, phone);
 }
-const b = (slot, title, img, link) => db.prepare('INSERT INTO ads (slot,title,image,link) VALUES (?,?,?,?)').run(slot, title, img, link);
-await b('home-top', 'Open a shop for just Rs 1', await banner('Open a shop for Rs 1', 'Launch offer: your shop page today', '#ede9fe', '#5b21b6'), '/open-shop');
-await b('home-top', 'Post a free ad in seconds', await banner('Post a free ad', 'Premium ads show first', '#dbeafe', '#1e3a8a'), '/post');
-await b('home-top', 'Festival offers on mobiles', await banner('Festival mobile deals', 'Up to 20% off this week', '#fce7f3', '#831843'), '/search?q=mobile');
-await b('search-top', 'Fast home services', await banner('Home services', 'AC, cleaning, plumbing', '#dcfce7', '#14532d'), '/search?q=service');
-await b('search-top', 'Advertise on SellBuyAnywhere', await banner('Your ad here', 'Reach shoppers in your city', '#e0e7ff', '#312e81'), '/contact');
-await b('search-top', 'Pre-owned bikes with papers', await banner('Pre-owned bikes', 'Single owner, papers clear', '#fee2e2', '#7f1d1d'), '/search?q=bike');
+for (const [slot, title, a, b2, bg, fg, link] of banners) await db.prepare('INSERT INTO ads (slot,title,image,link) VALUES (?,?,?,?)').run(slot, title, await svg(bannerSvg(a, b2, bg, fg)), link);
 await db.prepare('INSERT INTO messages (name,email,subject,message) VALUES (?,?,?,?)').run('Sample Visitor', 'visitor@example.com', 'Question about Premium ads', 'How long does a Premium ad stay on the homepage?');
 await db.prepare('INSERT INTO reports (listing_id,reason) VALUES (1,?)').run('Sample report: price looks wrong');
 const c = await db.prepare("SELECT (SELECT COUNT(*) FROM shops) s, (SELECT COUNT(*) FROM listings) l, (SELECT COUNT(*) FROM listings WHERE featured_until > NOW()) p").get();
