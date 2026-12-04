@@ -13,6 +13,7 @@ import { registerVoice, attachVoiceSocket } from './voice.js';
 import { registerLive, attachLiveSocket } from './live.js';
 import { startBackups } from './backup.js';
 import { registerVideo, resumeVideoJobs } from './video.js';
+import { registerAmazon, refreshPrices } from './amazon.js';
 import { safeApp } from './util.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -63,6 +64,7 @@ registerAdmin(app);
 registerVoice(app);
 registerLive(app);
 registerVideo(app);
+registerAmazon(app);
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found.' }));
 
 // Built React site: CLIENT_DIST, ./public, ./client/dist or ../client/dist
@@ -87,4 +89,5 @@ attachLiveSocket(server);
 startBackups();
 resumeVideoJobs().catch((e) => console.error('Resume failed:', e.message));
 setInterval(() => cleanupStale().catch(() => {}), 3600 * 1000).unref();
+setInterval(() => refreshPrices().catch((e) => console.error('Amazon price refresh:', e.message)), 3600 * 1000).unref();   // Amazon prices may be at most 24 h old
 cleanupStale().catch(() => {});

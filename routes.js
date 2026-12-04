@@ -37,11 +37,12 @@ const imagesOf = (row) => { let a = []; try { a = JSON.parse(row.images || '[]')
 const pubRow = ({ images, ...r }) => ({ ...r, image_count: imagesOf({ images, image: r.image }).length });
 const rmFiles = (list) => removeMedia(list);
 const LSEL = `SELECT l.images,l.buy_url,l.id,l.title,l.description,l.price,l.category,l.city,l.image,l.shop_id,l.user_id,l.status,l.views,l.created_at,l.featured_until,
+  l.source,l.price_updated_at,COALESCE(l.price_updated_at > (NOW() - INTERVAL 24 HOUR), 0) AS price_fresh,
   COALESCE(l.featured_until > NOW(), 0) AS featured, s.name AS shop_name FROM listings l LEFT JOIN shops s ON s.id = l.shop_id`;
 
 async function findListings({ q = '', terms = [], city = '', category = '', shop = '', minPrice = null, maxPrice = null, limit = 24, offset = 0 }) {
   const w = ["l.status = 'active'"], a = [];
-  if (city) { w.push('l.city = ?'); a.push(city); }
+  if (city) { w.push("(l.city = ? OR l.source = 'amazon')"); a.push(city); }      // Amazon products ship everywhere, so they show in every city
   if (category) { w.push('l.category = ?'); a.push(category); }
   if (shop) { w.push('l.shop_id = ?'); a.push(Number(shop)); }
   if (minPrice !== null) { w.push('l.price >= ?'); a.push(minPrice); }

@@ -74,7 +74,7 @@ LANGUAGE
 
 THE AD (the only facts you know)
 - Item: ${ad.title}
-- Price: ${ad.price} rupees
+- Price: ${ad.source === 'amazon' ? 'sold on Amazon; the price changes, so never say a number: tell them to tap "Buy on Amazon" on screen to see the current price' : `${ad.price} rupees`}
 - Category: ${ad.category}; City: ${ad.city}
 - Description: ${ad.description || 'none given'}
 - Seller: ${seller}
@@ -311,7 +311,7 @@ function session(ws, ip) {
     st.user = await userFromToken(m.token);
     st.mode = m.mode === 'ask' ? 'ask' : MODES.includes(m.mode) ? m.mode : 'ad';
     if (st.mode === 'ask') {
-      st.ad = await db.prepare(`SELECT l.id,l.title,l.description,l.price,l.category,l.city,l.created_at,COALESCE(l.featured_until > NOW(),0) AS featured,
+      st.ad = await db.prepare(`SELECT l.id,l.title,l.description,l.price,l.category,l.city,l.created_at,l.source,COALESCE(l.featured_until > NOW(),0) AS featured,
         s.name AS shop, s.address, u.name AS seller FROM listings l LEFT JOIN shops s ON s.id=l.shop_id LEFT JOIN users u ON u.id=l.user_id WHERE l.id=? AND l.status='active'`).get(Number(m.listingId) || 0);
       if (!st.ad) return send({ type: 'error', error: 'This ad is no longer available.' });
       st.refId = st.ad.id;

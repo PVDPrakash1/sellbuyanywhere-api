@@ -7,6 +7,7 @@ import { db, getSetting, setSetting, SECRET_KEYS, DEFAULTS, wsKey, BACKUP_DIR, u
 import { backupNow, listBackups, restoreFrom, zipBackup } from './backup.js';
 import { aiChat, aiEnabled, aiListModels, aiProvider, aiStatus } from './ai.js';
 import { PLAN_LABELS } from './routes.js';
+import { tagUrl } from './amazon.js';
 import { clean, normalizePhone, adminOnly, upload, wrap, randomPassword, isEmail, siteUrl, safeApp, saveImages, removeMedia } from './util.js';
 
 const n = async (sql, ...a) => (await db.prepare(sql).get(...a)).n;
@@ -138,7 +139,7 @@ export function registerAdmin(appRaw) {
   const lvals = (b, req, old = {}) => { const u = (k) => b[k] === undefined; return {
     title: clean(b.title, 120) || old.title, description: u('description') ? old.description || '' : clean(b.description, 2000),
     price: u('price') ? old.price || 0 : Math.max(0, Math.round(Number(b.price) || 0)), category: clean(b.category, 60) || old.category || 'Others', city: clean(b.city, 60) || old.city,
-    phone: u('phone') ? old.phone || '' : normalizePhone(b.phone) || clean(b.phone, 20), status: ['active', 'pending', 'hidden'].includes(b.status) ? b.status : old.status || 'active', buy_url: u('buy_url') ? old.buy_url || '' : cleanUrl(b.buy_url) }; };
+    phone: u('phone') ? old.phone || '' : normalizePhone(b.phone) || clean(b.phone, 20), status: ['active', 'pending', 'hidden'].includes(b.status) ? b.status : old.status || 'active', buy_url: u('buy_url') ? old.buy_url || '' : tagUrl(cleanUrl(b.buy_url)) }; };     // Amazon links get your Associates tag
   app.post('/api/admin/listings', ...A, upload.single('image'), async (req, res) => {
     const b = req.body, v = lvals(b, req);
     if (!v.title || !v.city) return res.status(400).json({ error: 'Title and city are required.' });
@@ -242,6 +243,9 @@ export function registerAdmin(appRaw) {
     { title: 'Voice desk (Gemini Live, speech to speech)', fields: [['gemini_live_model', 'Gemini Live model (uses the Gemini API key above)'], ['live_voice', 'Voice name (default Kore, a woman\'s voice matching the on-screen picture; e.g. Aoede)'],
       ['live_sessions_per_day', 'Max voice sessions per day', 'number'], ['live_max_minutes', 'Max minutes per session', 'number'], ['live_cost_per_min', 'Your cost per voice minute in Rs (optional, for the impact numbers)', 'number']] },
     { title: 'Shop directory (Google Places)', fields: [['google_places_key', 'Google Places API key (Places API (New); blank uses the Google Cloud key). Run npm run fetch-shops on the server.', 'secret']] },
+    { title: 'Amazon affiliate', fields: [['amazon_tag', 'Associates tag (e.g. yourname-21); added to every Amazon link'],
+      ['amazon_marketplace', 'Amazon store', 'select', [['www.amazon.in', 'amazon.in (India)'], ['www.amazon.com', 'amazon.com (USA)'], ['www.amazon.co.uk', 'amazon.co.uk (UK)']]],
+      ['amazon_access_key', 'Product Advertising API access key (optional; fills titles, pictures and live prices)'], ['amazon_secret_key', 'Product Advertising API secret key', 'secret']] },
     { title: 'Payments (Razorpay)', fields: [['razorpay_key_id', 'Key ID'], ['razorpay_key_secret', 'Key secret', 'secret']] },
     { title: 'AI phone calls (Exotel + Google speech)', fields: [['exotel_sid', 'Exotel account SID'], ['exotel_api_key', 'Exotel API key', 'secret'], ['exotel_api_token', 'Exotel API token', 'secret'],
       ['exotel_subdomain', 'Exotel API host (api.exotel.com or api.in.exotel.com)'], ['exotel_caller_id', 'ExoPhone (caller ID)'], ['exotel_flow_id', 'Voicebot flow (app) ID'],
