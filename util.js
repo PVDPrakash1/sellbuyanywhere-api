@@ -33,7 +33,7 @@ export async function sendMail(to, subject, text, extra = {}) {
 const lookup = async (req) => {
   try {
     const p = jwt.verify((req.headers.authorization || '').replace('Bearer ', ''), JWT_SECRET);
-    const u = await db.prepare('SELECT id,email,role,status,name,phone FROM users WHERE id = ?').get(p.id);
+    const u = await db.prepare('SELECT id,email,role,status,name,phone,premium_until FROM users WHERE id = ?').get(p.id);
     return u && u.status !== 'blocked' ? u : null;
   } catch { return null; }
 };

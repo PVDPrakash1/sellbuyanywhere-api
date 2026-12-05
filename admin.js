@@ -8,6 +8,7 @@ import { backupNow, listBackups, restoreFrom, zipBackup } from './backup.js';
 import { aiChat, aiEnabled, aiListModels, aiProvider, aiStatus } from './ai.js';
 import { PLAN_LABELS } from './routes.js';
 import { tagUrl } from './amazon.js';
+import { setMember } from './membership.js';
 import { clean, normalizePhone, adminOnly, upload, wrap, randomPassword, isEmail, siteUrl, safeApp, saveImages, removeMedia } from './util.js';
 
 const n = async (sql, ...a) => (await db.prepare(sql).get(...a)).n;
@@ -62,7 +63,7 @@ export function registerAdmin(appRaw) {
 
   // ---------- Users ----------
   app.get('/api/admin/users', ...A, async (req, res) => res.json((await db.prepare(
-    `SELECT id,email,name,phone,role,status,created_at,(SELECT COUNT(*) FROM listings WHERE user_id=users.id) AS ads,(SELECT COUNT(*) FROM shops WHERE user_id=users.id) AS shops
+    `SELECT id,email,name,phone,role,status,created_at,IF(premium_until > NOW(),'yes','no') AS premium,premium_until,(SELECT COUNT(*) FROM listings WHERE user_id=users.id) AS ads,(SELECT COUNT(*) FROM shops WHERE user_id=users.id) AS shops
      FROM users WHERE email LIKE ? OR name LIKE ? ORDER BY id DESC LIMIT ? OFFSET ?`).all(like(req), like(req), page(req).limit, page(req).offset))));
   app.post('/api/admin/users', ...A, async (req, res) => {
     const b = req.body, email = clean(b.email, 120).toLowerCase();
@@ -81,6 +82,7 @@ export function registerAdmin(appRaw) {
     if (email !== u.email && (await db.prepare('SELECT 1 FROM users WHERE email=?').get(email))) return res.status(409).json({ error: 'That email already exists.' });
     (await db.prepare('UPDATE users SET email=?,name=?,phone=?,role=?,status=? WHERE id=?').run(email, clean(b.name, 80), normalizePhone(b.phone) || clean(b.phone, 20), role, status, u.id));
     if (b.password) (await db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(bcrypt.hashSync(String(b.password), 10), u.id));
+    if (b.premium === 'yes' || b.premium === 'no') await setMember(u.id, b.premium === 'yes');
     res.json({ ok: true });
   });
   app.delete('/api/admin/users/:id', ...A, async (req, res) => {
@@ -236,7 +238,7 @@ export function registerAdmin(appRaw) {
   // ---------- Settings (AI provider, payments, Exotel, prices, site info) ----------
   const GROUPS = [
     { title: 'Site', fields: [['site_name', 'Site name'], ['support_email', 'Support email'], ['support_phone', 'Support phone'], ['address', 'Business address', 'textarea']] },
-    { title: 'Pricing', fields: [['promo_active', 'Launch offer on Basic shop', 'select', [['yes', 'On'], ['no', 'Off']]], ['promo_shop_price', 'Launch offer price (Rs, minimum 1)', 'number'], ['promo_title', 'Offer label'], ['premium_price', 'Premium ad price (Rs)', 'number'], ['premium_days', 'Premium ad days', 'number'], ['plan_basic_price', 'Basic shop plan (Rs)', 'number'],
+    { title: 'Pricing', fields: [['promo_active', 'Launch offer on Basic shop', 'select', [['yes', 'On'], ['no', 'Off']]], ['promo_shop_price', 'Launch offer price (Rs, minimum 1)', 'number'], ['promo_title', 'Offer label'], ['premium_price', 'Premium ad price (Rs)', 'number'], ['membership_price', 'Premium membership price (Rs): members see sellers\' phone and WhatsApp', 'number'], ['membership_days', 'Premium membership days (0 = lifetime)', 'number'], ['premium_days', 'Premium ad days', 'number'], ['plan_basic_price', 'Basic shop plan (Rs)', 'number'],
       ['plan_ai_price', 'AI shop plan (Rs)', 'number'], ['plan_store_price', 'Full store plan (Rs)', 'number'], ['max_ads_per_day', 'Max ads per user per day', 'number']] },
     { title: 'AI provider (whole site)', fields: [['ai_provider', 'Active AI', 'select', [['llama', 'Meta Llama'], ['gemini', 'Google Gemini'], ['anthropic', 'Claude (Anthropic)']]],
       ['llama_api_url', 'Llama API URL (OpenAI-compatible)'], ['llama_api_key', 'Llama API key', 'secret'], ['llama_model', 'Llama model'], ['llama_vision_model', 'Llama vision model (optional)'],

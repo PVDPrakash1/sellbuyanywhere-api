@@ -16,6 +16,7 @@ import { registerVideo, resumeVideoJobs } from './video.js';
 import { registerAmazon, refreshPrices } from './amazon.js';
 import { registerPromote } from './promote.js';
 import { registerOrders, reconcilePayments } from './orders.js';
+import { registerMembership } from './membership.js';
 import { safeApp } from './util.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -69,6 +70,7 @@ registerVideo(app);
 registerAmazon(app);
 registerPromote(app);
 registerOrders(app);
+registerMembership(app);
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found.' }));
 
 // Built React site: CLIENT_DIST, ./public, ./client/dist or ../client/dist

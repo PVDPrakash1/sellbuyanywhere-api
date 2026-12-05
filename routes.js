@@ -11,6 +11,7 @@ import { removeMedia, saveImages, safeApp, wrap, clean, normalizePhone, limiter,
 import { voiceReady } from './voice.js';
 import { buyInfo, orderPaid, orderRef } from './orders.js';
 import { notifyUser } from './whatsapp.js';
+import { activateMembership, contactOk, isMember, memberPrice, memberDays } from './membership.js';
 
 export const PLAN_LABELS = { basic: 'Basic shop', ai: 'Shop + AI chat and recommendations', store: 'Full e-commerce + AI' };
 const regularPrice = (k) => Number(getSetting(`plan_${k}_price`)) || 0;
@@ -64,6 +65,7 @@ export async function fulfill(p, paymentId) {
   const won = (await db.prepare("UPDATE payments SET status='paid', payment_id=? WHERE order_id=? AND status<>'paid'").run(paymentId, p.order_id)).changes;
   if (!won) return p.kind === 'order' ? orderRef(meta) : { kind: p.kind };
   if (p.kind === 'order') return orderPaid(meta, paymentId);
+  if (p.kind === 'membership') return activateMembership(meta.userId);
   if (p.kind === 'featured') {
     const { days } = premium();
     (await db.prepare('UPDATE listings SET featured_until = DATE_ADD(CASE WHEN featured_until > NOW() THEN featured_until ELSE NOW() END, INTERVAL ? DAY) WHERE id = ?')
@@ -109,6 +111,7 @@ export function registerRoutes(appRaw) {
     site: { name: getSetting('site_name'), email: getSetting('support_email'), phone: getSetting('support_phone'), address: getSetting('address') },
     aiEnabled: aiEnabled(),
     liveEnabled: !!getSetting('gemini_api_key'),              // in-app AI call assistant (Gemini Live)
+    membership: { price: memberPrice(), days: memberDays() },
     callsEnabled: voiceReady(),                                 // phone calls through Exotel
     video: { enabled: videoReady(), plan: videoPlan(), mode: getSetting('video_mode') || 'slideshow' },
   }));
@@ -192,7 +195,7 @@ export function registerRoutes(appRaw) {
   app.get('/api/me', auth, async (req, res) => {
     const { id, email, role, name, phone } = req.user;
     const o = await db.prepare('SELECT wa_optin, wa_updates, email_optout FROM users WHERE id=?').get(id);
-    res.json({ id, email, role, name, phone, wa_optin: !!o?.wa_optin, wa_updates: !!o?.wa_updates, email_offers: !o?.email_optout, shops: (await db.prepare('SELECT * FROM shops WHERE user_id=?').all(id)) });
+    res.json({ id, email, role, name, phone, premium: isMember(req.user), premium_until: req.user.premium_until, wa_optin: !!o?.wa_optin, wa_updates: !!o?.wa_updates, email_offers: !o?.email_optout, shops: (await db.prepare('SELECT * FROM shops WHERE user_id=?').all(id)) });
   });
   app.patch('/api/me', auth, async (req, res) => {
     const phone = req.body.phone ? normalizePhone(req.body.phone) : '';
@@ -243,10 +246,13 @@ export function registerRoutes(appRaw) {
     const l = (await db.prepare(`${LSEL} WHERE l.id=?`).get(req.params.id));
     if (!l || l.status === 'hidden') return res.status(404).json({ error: 'This ad is no longer available.' });
     (await db.prepare('UPDATE listings SET views=views+1 WHERE id=?').run(l.id));
-    const shop = l.shop_id ? (await db.prepare('SELECT id,name,slug,photo,address,phone FROM shops WHERE id=?').get(l.shop_id)) : null;
+    const { plan, status: shopStatus, ...shop } = (l.shop_id && (await db.prepare('SELECT id,name,slug,photo,address,phone,plan,status FROM shops WHERE id=?').get(l.shop_id))) || {};
     const seller = (await db.prepare('SELECT name FROM users WHERE id=?').get(l.user_id));
     const { user_id, images, ...pub } = l;
-    res.json({ ...pub, can_video: await canVideoListing(req.user, l), buy_is_amazon: AMAZON.test(l.buy_url || ''), images: imagesOf(l), contact_phone: (await db.prepare('SELECT phone FROM listings WHERE id=?').get(l.id)).phone || shop?.phone || '', shop, seller_name: seller?.name || '', ...buyInfo(l), own: req.user?.id === user_id });
+    const open = contactOk(req.user, { ownerId: user_id, plan, shopStatus });         // seller phone only for Premium members or Premium shops
+    if (!open && shop.id) shop.phone = '';
+    res.json({ ...pub, can_video: await canVideoListing(req.user, l), buy_is_amazon: AMAZON.test(l.buy_url || ''), images: imagesOf(l), shop: shop.id ? { ...shop, premium: plan === 'store' } : null,
+      contact_phone: open ? (await db.prepare('SELECT phone FROM listings WHERE id=?').get(l.id)).phone || shop.phone || '' : '', contact_locked: !open, seller_name: seller?.name || '', ...buyInfo(l), own: req.user?.id === user_id });
   });
   const listingFields = async (b, user, existing = {}) => {
     const cats = (await db.prepare('SELECT name FROM categories').all()).map((c) => c.name);
@@ -323,7 +329,9 @@ export function registerRoutes(appRaw) {
     if (!s) return res.status(404).json({ error: 'Shop not found.' });
     const { user_id, ...pub } = s;
     const mine = !!req.user && user_id === req.user.id;
-    res.json({ ...pub, is_owner: mine, can_video: canVideoShop(req.user, { ...s, status: 'active' }), video_plan: videoPlan(), listings: (await findListings({ shop: s.id, limit: 60 })).items });
+    const open = contactOk(req.user, { ownerId: user_id, plan: s.plan, shopStatus: s.status });
+    if (!open) pub.phone = '';
+    res.json({ ...pub, contact_locked: !open, is_owner: mine, can_video: canVideoShop(req.user, { ...s, status: 'active' }), video_plan: videoPlan(), listings: (await findListings({ shop: s.id, limit: 60 })).items });
   });
   app.put('/api/shops/:id', auth, upload.single('photo'), async (req, res) => {
     const s = (await db.prepare('SELECT * FROM shops WHERE id=? AND user_id=?').get(req.params.id, req.user.id));

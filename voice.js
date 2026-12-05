@@ -5,7 +5,8 @@ import { WebSocketServer } from 'ws';
 import crypto from 'crypto';
 import { db, getSetting, wsKey } from './db.js';
 import { aiChat, aiEnabled } from './ai.js';
-import { clean, normalizePhone, limiter, wrap, siteUrl, safeApp } from './util.js';
+import { clean, normalizePhone, limiter, wrap, siteUrl, safeApp, optAuth } from './util.js';
+import { contactOk } from './membership.js';
 
 const STT_URL = process.env.GOOGLE_STT_URL || 'https://speech.googleapis.com/v1/speech:recognize';
 const TTS_URL = process.env.GOOGLE_TTS_URL || 'https://texttospeech.googleapis.com/v1/text:synthesize';
@@ -14,23 +15,24 @@ const spoken = (d) => String(d).replace(/\D/g, '').split('').join(' ');
 const ready = () => ['exotel_sid', 'exotel_api_key', 'exotel_api_token', 'exotel_caller_id', 'google_cloud_key'].every((k) => getSetting(k)) && (getSetting('exotel_flow_id') || getSetting('exotel_flow_url')) && siteUrl().startsWith('https://');
 const keyOk = (k) => { const a = Buffer.from(String(k || '')), b = Buffer.from(wsKey()); return a.length === b.length && crypto.timingSafeEqual(a, b); };
 
-const infoFor = async (callId) => (await db.prepare(`SELECT l.title,l.price,l.category,l.description,l.city,COALESCE(NULLIF(l.phone,''),s.phone) AS phone,s.name AS shop,s.address
+const infoFor = async (callId) => (await db.prepare(`SELECT c.contact_ok,l.title,l.price,l.category,l.description,l.city,COALESCE(NULLIF(l.phone,''),s.phone) AS phone,s.name AS shop,s.address
   FROM calls c JOIN listings l ON l.id=c.product_id LEFT JOIN shops s ON s.id=l.shop_id WHERE c.id=?`).get(callId));
 
 export function registerVoice(appRaw) {
   const app = safeApp(appRaw);
-  app.post('/api/calls', limiter(10), wrap(async (req, res) => {
+  app.post('/api/calls', limiter(10), optAuth, wrap(async (req, res) => {
     if (!ready()) return res.status(503).json({ error: 'AI calling is not set up yet.' });
     const phone = normalizePhone(req.body.phone);
     if (!phone) return res.status(400).json({ error: 'Enter a 10-digit Indian mobile number.' });
     if (!req.body.consent) return res.status(400).json({ error: 'Tick the box to agree to receive the call.' });
-    const l = (await db.prepare("SELECT id,shop_id FROM listings WHERE id=? AND status='active'").get(Number(req.body.listingId || req.body.productId)));
+    const l = (await db.prepare("SELECT l.id,l.shop_id,l.user_id,s.plan,s.status shop_status FROM listings l LEFT JOIN shops s ON s.id=l.shop_id WHERE l.id=? AND l.status='active'").get(Number(req.body.listingId || req.body.productId)));
     if (!l) return res.status(404).json({ error: 'This ad is no longer available.' });
     const day = "created_at >= (NOW() - INTERVAL 1 DAY)";
     if ((await db.prepare(`SELECT COUNT(*) n FROM calls WHERE phone=? AND ${day}`).get(phone)).n >= 3) return res.status(429).json({ error: 'You have reached today’s limit of 3 calls. Try again tomorrow.' });
     if ((await db.prepare(`SELECT COUNT(*) n FROM calls WHERE ${day}`).get()).n >= Number(getSetting('calls_per_day_max') || 200)) return res.status(429).json({ error: 'Calls are busy right now. Try again later.' });
 
-    const id = (await db.prepare("INSERT INTO calls (product_id,shop_id,phone,status) VALUES (?,?,?, 'queued')").run(l.id, l.shop_id, phone)).lastInsertRowid;
+    const ok = contactOk(req.user, { ownerId: l.user_id, plan: l.plan, shopStatus: l.shop_status }) ? 1 : 0;   // the AI reads out the seller's number only for Premium members / shops
+    const id = (await db.prepare("INSERT INTO calls (product_id,shop_id,phone,status,contact_ok) VALUES (?,?,?, 'queued',?)").run(l.id, l.shop_id, phone, ok)).lastInsertRowid;
     try {
       const sid = getSetting('exotel_sid');
       const flow = getSetting('exotel_flow_url') || `http://my.exotel.com/${sid}/exoml/start_voice/${getSetting('exotel_flow_id')}`;
@@ -121,7 +123,7 @@ export function attachVoiceSocket(server) {
         st.history.push({ role: 'user', content: text });
         let reply = null;
         try { reply = await aiChat({ system: st.system, messages: st.history.slice(-10), maxTokens: 200 }); } catch (e) { console.error(e.message); }
-        if (!reply) reply = `క్షమించండి, ఇప్పుడు నేను ఎక్కువ వివరాలు చెప్పలేను. దయచేసి అమ్మకందారుని ఈ నంబర్‌కు సంప్రదించండి: ${spoken(st.info.phone)}.`;
+        if (!reply) reply = st.info.contact_ok ? `క్షమించండి, ఇప్పుడు నేను ఎక్కువ వివరాలు చెప్పలేను. దయచేసి అమ్మకందారుని ఈ నంబర్‌కు సంప్రదించండి: ${spoken(st.info.phone)}.` : 'క్షమించండి, ఇప్పుడు నేను ఎక్కువ వివరాలు చెప్పలేను. దయచేసి వెబ్‌సైట్‌లో ఈ యాడ్ చూడండి.';
         reply = clean(reply, 600);
         st.history.push({ role: 'assistant', content: reply });
         await say(reply);
@@ -163,7 +165,7 @@ export function attachVoiceSocket(server) {
         const i = st.info;
         st.system = 'You are the AI voice assistant of SellBuyAnywhere, an Indian marketplace, on a phone call with a buyer. Always reply in Telugu using Telugu script; product and shop names may stay in English. ' +
           'Be warm and brief: at most two short sentences, no lists, no markdown, no emojis. You are an AI; say so if asked. Use only these facts. ' +
-          `Item: ${i.title}. Price: ${i.price} rupees. Category: ${i.category}. Description: ${i.description || 'none given'}. Seller: ${i.shop || 'private seller'}, ${i.address || ''} ${i.city}. Seller phone: ${spoken(i.phone)}. ` +
+          `Item: ${i.title}. Price: ${i.price} rupees. Category: ${i.category}. Description: ${i.description || 'none given'}. Seller: ${i.shop || 'private seller'}, ${i.address || ''} ${i.city}. ${i.contact_ok ? `Seller phone: ${spoken(i.phone)}. ` : 'The seller phone number is private: never say or guess it. If they want to talk to the seller, tell them to open the ad on the website and become a Premium member, or use Buy now. '}` +
           'If asked about stock, discounts, delivery, condition or warranty, say you do not know and suggest asking the seller on the phone number. Never promise anything for the seller. Never ask for card numbers, OTPs or passwords.';
         const who = i.shop ? `${i.shop} షాపులో` : 'అమ్మకందారుని వద్ద';
         // Review this greeting with a native Telugu speaker.

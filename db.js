@@ -125,7 +125,7 @@ export const CITIES = [['Hyderabad', 'హైదరాబాద్', 'Telangana',
 export const DEFAULTS = {
   site_name: 'SellBuyAnywhere', support_email: 'support@sellbuyanywhere.com', support_phone: '', address: '',
   promo_active: 'yes', promo_shop_price: '1', promo_title: 'Launch offer',
-  premium_price: '50', premium_days: '7', plan_basic_price: '100', plan_ai_price: '299', plan_store_price: '500', max_ads_per_day: '10',
+  premium_price: '50', membership_price: '500', membership_days: '0', premium_days: '7', plan_basic_price: '100', plan_ai_price: '299', plan_store_price: '500', max_ads_per_day: '10',
   video_plan: 'store', video_mode: 'slideshow', veo_model: 'veo-3.1-generate-preview', video_daily_limit: '3',
   ai_provider: 'llama',
   llama_api_url: 'https://api.llama.com/compat/v1', llama_api_key: '', llama_model: 'Llama-4-Maverick-17B-128E-Instruct-FP8', llama_vision_model: '',
@@ -202,6 +202,8 @@ export async function initDb() {
   await addColumn('listings', 'price_updated_at', 'DATETIME NULL');               // when the price last came from Amazon's API
   await addColumn('users', 'wa_optin', 'TINYINT(1) NOT NULL DEFAULT 0');           // ticked "Send me offers on WhatsApp" (or replied START)
   await addColumn('users', 'wa_optin_at', 'DATETIME NULL');
+  await addColumn('users', 'premium_until', 'DATETIME NULL');                      // Premium membership: may see sellers' phone / WhatsApp
+  await addColumn('calls', 'contact_ok', 'TINYINT(1) NOT NULL DEFAULT 0');          // may the phone AI read out the seller's number
   await addColumn('users', 'wa_updates', 'TINYINT(1) NOT NULL DEFAULT 1');          // account, ad, shop and order messages on WhatsApp (STOP turns off)
   await addColumn('users', 'email_optout', 'TINYINT(1) NOT NULL DEFAULT 0');       // clicked Unsubscribe in a promotional email
   if (!(await db.prepare("SELECT 1 x FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'shops' AND INDEX_NAME = 'uq_shop_source'").get()))

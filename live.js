@@ -10,6 +10,7 @@ import { JWT_SECRET } from './config.js';
 import { aiModerate } from './ai.js';
 import { createOrder, planPrice, PLAN_LABELS } from './routes.js';
 import { clean, normalizePhone, isEmail, randomPassword, sendMail, signToken, siteUrl, safeApp } from './util.js';
+import { contactOk, memberPrice } from './membership.js';
 
 const LIVE_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // Live model names change; if the saved one is refused, try these (newest first)
@@ -135,7 +136,7 @@ NOW
 const userFromToken = async (token) => {
   try {
     const p = jwt.verify(String(token || ''), JWT_SECRET);
-    const u = await db.prepare('SELECT id,email,role,status,name,phone FROM users WHERE id=?').get(p.id);
+    const u = await db.prepare('SELECT id,email,role,status,name,phone,premium_until FROM users WHERE id=?').get(p.id);
     return u && u.status !== 'blocked' ? u : null;
   } catch { return null; }
 };
@@ -260,7 +261,10 @@ function session(ws, ip) {
 
   const TOOLS = {
     update_form: updateForm, market_price: marketPrice, register_account: registerAccount, create_ad: createAd, submit_shop: submitShop,
-    show_seller_contact: async () => { if (st.mode !== 'ask') return { ok: false, error: 'only during a call about an ad' }; st.outcome = 'contact_shown'; send({ type: 'contact' }); return { ok: true, shown: 'Call and WhatsApp buttons are on the buyer\'s screen' }; },
+    show_seller_contact: async () => {
+      if (st.mode !== 'ask') return { ok: false, error: 'only during a call about an ad' };
+      if (!st.contactOk) { send({ type: 'locked' }); return { ok: false, locked: true, say: `The seller's phone and WhatsApp are only for Premium members (Rs ${memberPrice()}). Tell them they can become a member with the button on their screen, or tap Buy now to order online if it is shown. Do not read out any number.` }; }
+      st.outcome = 'contact_shown'; send({ type: 'contact' }); return { ok: true, shown: 'Call and WhatsApp buttons are on the buyer\'s screen' }; },
     note_language: async ({ language }) => { st.language = clean(language, 60); return { ok: true }; },
     switch_task: async ({ task }) => {
       if (st.mode === 'ask' || !MODES.includes(task)) return { ok: false, error: 'task must be ad, shop or register' };
@@ -311,10 +315,11 @@ function session(ws, ip) {
     st.user = await userFromToken(m.token);
     st.mode = m.mode === 'ask' ? 'ask' : MODES.includes(m.mode) ? m.mode : 'ad';
     if (st.mode === 'ask') {
-      st.ad = await db.prepare(`SELECT l.id,l.title,l.description,l.price,l.category,l.city,l.created_at,l.source,COALESCE(l.featured_until > NOW(),0) AS featured,
-        s.name AS shop, s.address, u.name AS seller FROM listings l LEFT JOIN shops s ON s.id=l.shop_id LEFT JOIN users u ON u.id=l.user_id WHERE l.id=? AND l.status='active'`).get(Number(m.listingId) || 0);
+      st.ad = await db.prepare(`SELECT l.id,l.user_id,l.title,l.description,l.price,l.category,l.city,l.created_at,l.source,COALESCE(l.featured_until > NOW(),0) AS featured,
+        s.name AS shop, s.address, s.plan AS shop_plan, s.status AS shop_status, u.name AS seller FROM listings l LEFT JOIN shops s ON s.id=l.shop_id LEFT JOIN users u ON u.id=l.user_id WHERE l.id=? AND l.status='active'`).get(Number(m.listingId) || 0);
       if (!st.ad) return send({ type: 'error', error: 'This ad is no longer available.' });
       st.refId = st.ad.id;
+      st.contactOk = contactOk(st.user, { ownerId: st.ad.user_id, plan: st.ad.shop_plan, shopStatus: st.ad.shop_status });
     }
     st.lang = ['te', 'hi', 'ta', 'en'].includes(m.lang) ? m.lang : 'en';
     st.cityRows = await db.prepare('SELECT name,name_te FROM cities WHERE active=1 ORDER BY sort,id').all();
