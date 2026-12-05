@@ -25,13 +25,13 @@ export function registerVoice(appRaw) {
     const phone = normalizePhone(req.body.phone);
     if (!phone) return res.status(400).json({ error: 'Enter a 10-digit Indian mobile number.' });
     if (!req.body.consent) return res.status(400).json({ error: 'Tick the box to agree to receive the call.' });
-    const l = (await db.prepare("SELECT l.id,l.shop_id,l.user_id,s.plan,s.status shop_status FROM listings l LEFT JOIN shops s ON s.id=l.shop_id WHERE l.id=? AND l.status='active'").get(Number(req.body.listingId || req.body.productId)));
+    const l = (await db.prepare("SELECT l.id,l.shop_id,l.user_id,s.plan,s.status shop_status,u.premium_until FROM listings l LEFT JOIN shops s ON s.id=l.shop_id LEFT JOIN users u ON u.id=l.user_id WHERE l.id=? AND l.status='active'").get(Number(req.body.listingId || req.body.productId)));
     if (!l) return res.status(404).json({ error: 'This ad is no longer available.' });
     const day = "created_at >= (NOW() - INTERVAL 1 DAY)";
     if ((await db.prepare(`SELECT COUNT(*) n FROM calls WHERE phone=? AND ${day}`).get(phone)).n >= 3) return res.status(429).json({ error: 'You have reached today’s limit of 3 calls. Try again tomorrow.' });
     if ((await db.prepare(`SELECT COUNT(*) n FROM calls WHERE ${day}`).get()).n >= Number(getSetting('calls_per_day_max') || 200)) return res.status(429).json({ error: 'Calls are busy right now. Try again later.' });
 
-    const ok = contactOk(req.user, { ownerId: l.user_id, plan: l.plan, shopStatus: l.shop_status }) ? 1 : 0;   // the AI reads out the seller's number only for Premium members / shops
+    const ok = contactOk(req.user, { ownerId: l.user_id, plan: l.plan, shopStatus: l.shop_status, ownerPremiumUntil: l.premium_until }) ? 1 : 0;   // the AI reads out the seller's number only for Premium members / shops
     const id = (await db.prepare("INSERT INTO calls (product_id,shop_id,phone,status,contact_ok) VALUES (?,?,?, 'queued',?)").run(l.id, l.shop_id, phone, ok)).lastInsertRowid;
     try {
       const sid = getSetting('exotel_sid');

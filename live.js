@@ -316,10 +316,10 @@ function session(ws, ip) {
     st.mode = m.mode === 'ask' ? 'ask' : MODES.includes(m.mode) ? m.mode : 'ad';
     if (st.mode === 'ask') {
       st.ad = await db.prepare(`SELECT l.id,l.user_id,l.title,l.description,l.price,l.category,l.city,l.created_at,l.source,COALESCE(l.featured_until > NOW(),0) AS featured,
-        s.name AS shop, s.address, s.plan AS shop_plan, s.status AS shop_status, u.name AS seller FROM listings l LEFT JOIN shops s ON s.id=l.shop_id LEFT JOIN users u ON u.id=l.user_id WHERE l.id=? AND l.status='active'`).get(Number(m.listingId) || 0);
+        s.name AS shop, s.address, s.plan AS shop_plan, s.status AS shop_status, u.name AS seller, u.premium_until AS seller_premium FROM listings l LEFT JOIN shops s ON s.id=l.shop_id LEFT JOIN users u ON u.id=l.user_id WHERE l.id=? AND l.status='active'`).get(Number(m.listingId) || 0);
       if (!st.ad) return send({ type: 'error', error: 'This ad is no longer available.' });
       st.refId = st.ad.id;
-      st.contactOk = contactOk(st.user, { ownerId: st.ad.user_id, plan: st.ad.shop_plan, shopStatus: st.ad.shop_status });
+      st.contactOk = contactOk(st.user, { ownerId: st.ad.user_id, plan: st.ad.shop_plan, shopStatus: st.ad.shop_status, ownerPremiumUntil: st.ad.seller_premium });
     }
     st.lang = ['te', 'hi', 'ta', 'en'].includes(m.lang) ? m.lang : 'en';
     st.cityRows = await db.prepare('SELECT name,name_te FROM cities WHERE active=1 ORDER BY sort,id').all();

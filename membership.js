@@ -10,7 +10,15 @@ const LIFETIME = '2099-12-31 00:00:00';
 export const memberPrice = () => Math.max(1, Math.round(Number(getSetting('membership_price')) || 500));
 export const memberDays = () => Math.max(0, Math.round(Number(getSetting('membership_days')) || 0));     // 0 = never expires
 export const isMember = (u) => !!u && (u.role === 'admin' || (!!u.premium_until && new Date(u.premium_until) > new Date()));
-export const contactOk = (u, { ownerId, plan, shopStatus }) => (plan === PREMIUM_PLAN && shopStatus === 'active') || (!!u && (u.id === ownerId || isMember(u)));
+// Who may see a seller's phone / WhatsApp. Admin > Settings > Seller contact controls each rule.
+const on = (k) => getSetting(k) !== '0';
+const openPlans = () => String(getSetting('contact_unlock_plans') || '').split(',').map((s) => s.trim()).filter(Boolean);
+export function contactOk(u, { ownerId, plan, shopStatus, ownerPremiumUntil }) {
+  if (!on('contact_lock')) return true;                                                          // lock switched off: everyone sees numbers
+  if (plan && shopStatus === 'active' && openPlans().includes(plan)) return true;                // Premium shop plan (Rs 500)
+  if (on('contact_unlock_premium_sellers') && isMember({ premium_until: ownerPremiumUntil })) return true;   // the seller is a Premium member
+  return !!u && (u.id === ownerId || u.role === 'admin' || (on('contact_unlock_premium_buyers') && isMember(u)));
+}
 
 export async function activateMembership(userId) {
   const d = memberDays();

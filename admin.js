@@ -101,7 +101,7 @@ export function registerAdmin(appRaw) {
 
   // ---------- Shops ----------
   app.get('/api/admin/shops', ...A, async (req, res) => res.json((await db.prepare(
-    `SELECT s.*, u.email AS owner_email, (SELECT COUNT(*) FROM listings WHERE shop_id=s.id) AS ads FROM shops s JOIN users u ON u.id=s.user_id
+    `SELECT s.*, u.email AS owner_email, COALESCE(u.premium_until > NOW(), 0) AS owner_premium, (SELECT COUNT(*) FROM listings WHERE shop_id=s.id) AS ads FROM shops s JOIN users u ON u.id=s.user_id
      WHERE s.name LIKE ? OR u.email LIKE ? ORDER BY s.id DESC LIMIT ? OFFSET ?`).all(like(req), like(req), page(req).limit, page(req).offset))));
   app.post('/api/admin/shops', ...A, upload.single('photo'), async (req, res) => {
     const b = req.body, email = clean(b.owner_email, 120).toLowerCase(), phone = normalizePhone(b.phone);
@@ -260,6 +260,10 @@ export function registerAdmin(appRaw) {
     { title: 'WhatsApp notifications (Utility templates; leave a name blank to switch that message off)', fields: [['wa_utility_lang', 'Language code of these templates (en, en_US or te)'],
       ['wa_tpl_welcome', 'New account template name'], ['wa_tpl_shop', 'Shop is live template name'], ['wa_tpl_ad', 'Ad posted template name'],
       ['wa_tpl_order', 'Order placed template name'], ['wa_tpl_order_update', 'Order status changed template name']] },
+    { title: 'Seller contact (Call / WhatsApp buttons)', fields: [['contact_lock', 'Hide seller phone numbers unless a rule below allows it', 'select', [['1', 'On: only the rules below'], ['0', 'Off: everyone sees every number']]],
+      ['contact_unlock_premium_sellers', 'Sellers who are Premium members: everyone sees their number on all their ads', 'select', [['1', 'Yes'], ['0', 'No']]],
+      ['contact_unlock_plans', 'Shop plans whose number everyone sees (comma separated: basic, ai, store)'],
+      ['contact_unlock_premium_buyers', 'Buyers who are Premium members see every seller number', 'select', [['1', 'Yes'], ['0', 'No']]]] },
     { title: 'Online orders (Buy now)', fields: [['checkout_enabled', 'Show the Buy now button', 'select', [['1', 'On'], ['0', 'Off']]],
       ['service_fee_percent', 'Service charge added to the price (%)', 'number'], ['checkout_exclude', 'Categories without Buy now (comma separated)'], ['checkout_max_qty', 'Max quantity per order', 'number']] },
     { title: 'Payments (Razorpay)', fields: [['razorpay_key_id', 'Key ID'], ['razorpay_key_secret', 'Key secret', 'secret']] },

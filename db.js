@@ -125,7 +125,7 @@ export const CITIES = [['Hyderabad', 'హైదరాబాద్', 'Telangana',
 export const DEFAULTS = {
   site_name: 'SellBuyAnywhere', support_email: 'support@sellbuyanywhere.com', support_phone: '', address: '',
   promo_active: 'yes', promo_shop_price: '1', promo_title: 'Launch offer',
-  premium_price: '50', membership_price: '500', membership_days: '0', premium_days: '7', plan_basic_price: '100', plan_ai_price: '299', plan_store_price: '500', max_ads_per_day: '10',
+  premium_price: '50', membership_price: '500', membership_days: '0', contact_lock: '1', contact_unlock_plans: 'store', contact_unlock_premium_sellers: '1', contact_unlock_premium_buyers: '1', premium_days: '7', plan_basic_price: '100', plan_ai_price: '299', plan_store_price: '500', max_ads_per_day: '10',
   video_plan: 'store', video_mode: 'slideshow', veo_model: 'veo-3.1-generate-preview', video_daily_limit: '3',
   ai_provider: 'llama',
   llama_api_url: 'https://api.llama.com/compat/v1', llama_api_key: '', llama_model: 'Llama-4-Maverick-17B-128E-Instruct-FP8', llama_vision_model: '',

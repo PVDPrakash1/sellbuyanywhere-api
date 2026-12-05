@@ -247,12 +247,12 @@ export function registerRoutes(appRaw) {
     if (!l || l.status === 'hidden') return res.status(404).json({ error: 'This ad is no longer available.' });
     (await db.prepare('UPDATE listings SET views=views+1 WHERE id=?').run(l.id));
     const { plan, status: shopStatus, ...shop } = (l.shop_id && (await db.prepare('SELECT id,name,slug,photo,address,phone,plan,status FROM shops WHERE id=?').get(l.shop_id))) || {};
-    const seller = (await db.prepare('SELECT name FROM users WHERE id=?').get(l.user_id));
+    const seller = (await db.prepare('SELECT name, premium_until FROM users WHERE id=?').get(l.user_id));
     const { user_id, images, ...pub } = l;
-    const open = contactOk(req.user, { ownerId: user_id, plan, shopStatus });         // seller phone only for Premium members or Premium shops
+    const open = contactOk(req.user, { ownerId: user_id, plan, shopStatus, ownerPremiumUntil: seller?.premium_until });         // seller phone only for Premium members or Premium shops
     if (!open && shop.id) shop.phone = '';
     res.json({ ...pub, can_video: await canVideoListing(req.user, l), buy_is_amazon: AMAZON.test(l.buy_url || ''), images: imagesOf(l), shop: shop.id ? { ...shop, premium: plan === 'store' } : null,
-      contact_phone: open ? (await db.prepare('SELECT phone FROM listings WHERE id=?').get(l.id)).phone || shop.phone || '' : '', contact_locked: !open, seller_name: seller?.name || '', ...buyInfo(l), own: req.user?.id === user_id });
+      contact_phone: open ? (await db.prepare('SELECT phone FROM listings WHERE id=?').get(l.id)).phone || shop.phone || '' : '', contact_locked: !open, seller_name: seller?.name || '', seller_premium: isMember({ premium_until: seller?.premium_until }), ...buyInfo(l), own: req.user?.id === user_id });
   });
   const listingFields = async (b, user, existing = {}) => {
     const cats = (await db.prepare('SELECT name FROM categories').all()).map((c) => c.name);
@@ -329,9 +329,10 @@ export function registerRoutes(appRaw) {
     if (!s) return res.status(404).json({ error: 'Shop not found.' });
     const { user_id, ...pub } = s;
     const mine = !!req.user && user_id === req.user.id;
-    const open = contactOk(req.user, { ownerId: user_id, plan: s.plan, shopStatus: s.status });
+    const owner = await db.prepare('SELECT premium_until FROM users WHERE id=?').get(user_id);
+    const open = contactOk(req.user, { ownerId: user_id, plan: s.plan, shopStatus: s.status, ownerPremiumUntil: owner?.premium_until });
     if (!open) pub.phone = '';
-    res.json({ ...pub, contact_locked: !open, is_owner: mine, can_video: canVideoShop(req.user, { ...s, status: 'active' }), video_plan: videoPlan(), listings: (await findListings({ shop: s.id, limit: 60 })).items });
+    res.json({ ...pub, contact_locked: !open, premium: s.plan === 'store' || isMember({ premium_until: owner?.premium_until }), is_owner: mine, can_video: canVideoShop(req.user, { ...s, status: 'active' }), video_plan: videoPlan(), listings: (await findListings({ shop: s.id, limit: 60 })).items });
   });
   app.put('/api/shops/:id', auth, upload.single('photo'), async (req, res) => {
     const s = (await db.prepare('SELECT * FROM shops WHERE id=? AND user_id=?').get(req.params.id, req.user.id));
