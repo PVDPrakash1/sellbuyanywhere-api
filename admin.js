@@ -89,6 +89,9 @@ export function registerAdmin(appRaw) {
       (await tx.prepare('DELETE FROM listings WHERE user_id=? OR shop_id IN (SELECT id FROM shops WHERE user_id=?)').run(req.params.id, req.params.id));
       (await tx.prepare('DELETE FROM shops WHERE user_id=?').run(req.params.id));
       (await tx.prepare('DELETE FROM promo_log WHERE user_id=?').run(req.params.id));
+      (await tx.prepare('DELETE FROM notify_log WHERE user_id=?').run(req.params.id));
+      (await tx.prepare('UPDATE orders SET buyer_id=NULL WHERE buyer_id=?').run(req.params.id));
+      (await tx.prepare('UPDATE orders SET seller_id=NULL WHERE seller_id=?').run(req.params.id));
       (await tx.prepare('DELETE FROM users WHERE id=?').run(req.params.id));
     });
     res.json({ ok: true });
@@ -252,6 +255,11 @@ export function registerAdmin(appRaw) {
       ['wa_template_lang', 'Template language code (en, en_US or te)'], ['wa_template_vars', 'Template variables in order, comma separated: name, city, link (blank if the template has none)'],
       ['wa_daily_max', 'Max WhatsApp promotions per 24 hours (250 until Meta verifies your business)', 'number'], ['wa_api_version', 'Graph API version'],
       ['wa_verify_token', 'Webhook verify token (any secret word; the same in Meta webhook settings)'], ['wa_app_secret', 'Meta app secret (checks that webhook calls really come from Meta)', 'secret']] },
+    { title: 'WhatsApp notifications (Utility templates; leave a name blank to switch that message off)', fields: [['wa_utility_lang', 'Language code of these templates (en, en_US or te)'],
+      ['wa_tpl_welcome', 'New account template name'], ['wa_tpl_shop', 'Shop is live template name'], ['wa_tpl_ad', 'Ad posted template name'],
+      ['wa_tpl_order', 'Order placed template name'], ['wa_tpl_order_update', 'Order status changed template name']] },
+    { title: 'Online orders (Buy now)', fields: [['checkout_enabled', 'Show the Buy now button', 'select', [['1', 'On'], ['0', 'Off']]],
+      ['service_fee_percent', 'Service charge added to the price (%)', 'number'], ['checkout_exclude', 'Categories without Buy now (comma separated)'], ['checkout_max_qty', 'Max quantity per order', 'number']] },
     { title: 'Payments (Razorpay)', fields: [['razorpay_key_id', 'Key ID'], ['razorpay_key_secret', 'Key secret', 'secret']] },
     { title: 'AI phone calls (Exotel + Google speech)', fields: [['exotel_sid', 'Exotel account SID'], ['exotel_api_key', 'Exotel API key', 'secret'], ['exotel_api_token', 'Exotel API token', 'secret'],
       ['exotel_subdomain', 'Exotel API host (api.exotel.com or api.in.exotel.com)'], ['exotel_caller_id', 'ExoPhone (caller ID)'], ['exotel_flow_id', 'Voicebot flow (app) ID'],
@@ -268,7 +276,8 @@ export function registerAdmin(appRaw) {
     for (const [k, v] of Object.entries(req.body || {})) {
       if (!(k in DEFAULTS)) continue;
       if (SECRET_KEYS.has(k) && (v === '' || v === null)) continue;      // blank secret = keep the saved one
-      await setSetting(k, clean(v, 500));
+      // Access tokens can be long and often get pasted with spaces or line breaks
+      await setSetting(k, SECRET_KEYS.has(k) ? String(v).replace(/\s+/g, '').slice(0, 4000) : clean(v, 500));
     }
     res.json({ ok: true });
   });

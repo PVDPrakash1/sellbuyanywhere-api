@@ -9,6 +9,8 @@ import { JWT_SECRET } from './config.js';
 import { aiEnabled, aiParseSearch, aiSuggestions, aiToEnglish, aiImageToQuery, aiDescribe, aiModerate, aiAsk, aiAssistant, aiShopIntake } from './ai.js';
 import { removeMedia, saveImages, safeApp, wrap, clean, normalizePhone, limiter, sendMail, randomPassword, siteUrl, isEmail, auth, optAuth, signToken, upload, memUpload } from './util.js';
 import { voiceReady } from './voice.js';
+import { buyInfo, orderPaid, orderRef } from './orders.js';
+import { notifyUser } from './whatsapp.js';
 
 export const PLAN_LABELS = { basic: 'Basic shop', ai: 'Shop + AI chat and recommendations', store: 'Full e-commerce + AI' };
 const regularPrice = (k) => Number(getSetting(`plan_${k}_price`)) || 0;
@@ -18,7 +20,7 @@ export const planPrice = (k) => (k === 'basic' && promoOn() ? Math.max(1, Math.r
 const premium = () => ({ price: Number(getSetting('premium_price')) || 50, days: Number(getSetting('premium_days')) || 7 });
 
 let rz = null, rzKey = '';
-function razorpay() {
+export function razorpay() {
   const id = getSetting('razorpay_key_id'), sec = getSetting('razorpay_key_secret');
   if (!id || !sec) return null;
   if (!rz || rzKey !== id + sec) { rz = new Razorpay({ key_id: id, key_secret: sec }); rzKey = id + sec; }
@@ -56,9 +58,12 @@ async function findListings({ q = '', terms = [], city = '', category = '', shop
   return { items, total };
 }
 
-async function fulfill(p, paymentId) {
+export async function fulfill(p, paymentId) {
   const meta = JSON.parse(p.meta || '{}');
-  (await db.prepare("UPDATE payments SET status='paid', payment_id=? WHERE order_id=?").run(paymentId, p.order_id));
+  // Only the first caller (browser, or the background payment check) does the work
+  const won = (await db.prepare("UPDATE payments SET status='paid', payment_id=? WHERE order_id=? AND status<>'paid'").run(paymentId, p.order_id)).changes;
+  if (!won) return p.kind === 'order' ? orderRef(meta) : { kind: p.kind };
+  if (p.kind === 'order') return orderPaid(meta, paymentId);
   if (p.kind === 'featured') {
     const { days } = premium();
     (await db.prepare('UPDATE listings SET featured_until = DATE_ADD(CASE WHEN featured_until > NOW() THEN featured_until ELSE NOW() END, INTERVAL ? DAY) WHERE id = ?')
@@ -72,8 +77,11 @@ async function fulfill(p, paymentId) {
     if (!hash) { generated = randomPassword(); hash = bcrypt.hashSync(generated, 10); }
     userId = (await db.prepare("INSERT INTO users (email,password_hash,role,name,phone) VALUES (?,?,'user',?,?)").run(meta.email, hash, meta.ownerName || '', meta.phone || '')).lastInsertRowid;
   }
+  const slug = await uniqueSlug(meta.shopName);
   const shopId = (await db.prepare('INSERT INTO shops (user_id,name,city,phone,address,description,plan,photo,slug) VALUES (?,?,?,?,?,?,?,?,?)')
-    .run(userId, meta.shopName, meta.city, meta.phone, meta.address || '', meta.description || '', meta.plan, meta.photo || '', await uniqueSlug(meta.shopName))).lastInsertRowid;
+    .run(userId, meta.shopName, meta.city, meta.phone, meta.address || '', meta.description || '', meta.plan, meta.photo || '', slug)).lastInsertRowid;
+  if (meta.phone) await db.prepare("UPDATE users SET phone=? WHERE id=? AND phone=''").run(meta.phone, userId);
+  notifyUser('shop', userId, { shop: meta.shopName, link: `${siteUrl()}/shops/${slug}`, refId: shopId }).catch(() => {});
   const site = getSetting('site_name');
   sendMail(meta.email, `Your ${site} shop is ready`, generated
     ? `Hi ${meta.ownerName || 'there'},\n\nYour shop "${meta.shopName}" is open on ${site}.\n\nSign in: ${siteUrl()}/login\nEmail: ${meta.email}\nPassword: ${generated}\n\nChange your password after signing in, then add your products.`
@@ -139,6 +147,7 @@ export function registerRoutes(appRaw) {
     const phone = normalizePhone(req.body.phone) || '';
     const wa = req.body.wa_optin && phone ? 1 : 0;
     const id = (await db.prepare("INSERT INTO users (email,password_hash,role,name,phone,wa_optin,wa_optin_at) VALUES (?,?,'user',?,?,?,IF(?,NOW(),NULL))").run(email, bcrypt.hashSync(pw, 10), clean(req.body.name, 80), phone, wa, wa)).lastInsertRowid;
+    notifyUser('welcome', id, {}).catch(() => {});
     res.status(201).json({ token: signToken({ id, email }), role: 'user' });
   });
   // Welcome popup: name + mobile + email, no password typed. A unique password is generated, emailed, and the visitor is signed in.
@@ -151,6 +160,7 @@ export function registerRoutes(appRaw) {
     do pw = randomPassword(); while (pw.length < 8 || !/\d/.test(pw));           // 8 characters with at least one digit
     const wa = req.body.wa_optin ? 1 : 0;                                         // only when the visitor ticked the box themselves
     const id = (await db.prepare("INSERT INTO users (email,password_hash,role,name,phone,wa_optin,wa_optin_at) VALUES (?,?,'user',?,?,?,IF(?,NOW(),NULL))").run(email, bcrypt.hashSync(pw, 10), name, phone, wa, wa)).lastInsertRowid;
+    notifyUser('welcome', id, {}).catch(() => {});
     const site = getSetting('site_name'), next = goal === 'shop' ? '/open-shop' : '/post';
     sendMail(email, `Welcome to ${site}, ${name}!`, `Hi ${name},\n\nYour ${site} account is ready.\n\nEmail: ${email}\nMobile: ${phone}\nPassword: ${pw}\n\nSign in any time: ${siteUrl()}/login\n` +
       `${goal === 'shop' ? 'Open your shop' : 'Post your first ad'}: ${siteUrl()}${next}\n\nYou can change this password after signing in. If you did not sign up, reply to this email and we will remove the account.\n\nThanks,\n${site}`);
@@ -181,8 +191,8 @@ export function registerRoutes(appRaw) {
   });
   app.get('/api/me', auth, async (req, res) => {
     const { id, email, role, name, phone } = req.user;
-    const o = await db.prepare('SELECT wa_optin, email_optout FROM users WHERE id=?').get(id);
-    res.json({ id, email, role, name, phone, wa_optin: !!o?.wa_optin, email_offers: !o?.email_optout, shops: (await db.prepare('SELECT * FROM shops WHERE user_id=?').all(id)) });
+    const o = await db.prepare('SELECT wa_optin, wa_updates, email_optout FROM users WHERE id=?').get(id);
+    res.json({ id, email, role, name, phone, wa_optin: !!o?.wa_optin, wa_updates: !!o?.wa_updates, email_offers: !o?.email_optout, shops: (await db.prepare('SELECT * FROM shops WHERE user_id=?').all(id)) });
   });
   app.patch('/api/me', auth, async (req, res) => {
     const phone = req.body.phone ? normalizePhone(req.body.phone) : '';
@@ -192,6 +202,7 @@ export function registerRoutes(appRaw) {
       const wa = req.body.wa_optin && phone ? 1 : 0;
       (await db.prepare('UPDATE users SET wa_optin=?, wa_optin_at=IF(?, COALESCE(IF(wa_optin=1, wa_optin_at, NULL), NOW()), NULL) WHERE id=?').run(wa, wa, req.user.id));
     }
+    if (req.body.wa_updates !== undefined) (await db.prepare('UPDATE users SET wa_updates=? WHERE id=?').run(req.body.wa_updates ? 1 : 0, req.user.id));
     if (req.body.email_offers !== undefined) (await db.prepare('UPDATE users SET email_optout=? WHERE id=?').run(req.body.email_offers ? 0 : 1, req.user.id));
     if (req.body.password) {
       if (String(req.body.password).length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
@@ -213,6 +224,9 @@ export function registerRoutes(appRaw) {
       await tx.prepare('UPDATE payments SET user_id=NULL WHERE user_id=?').run(u.id);
       await tx.prepare('UPDATE voice_sessions SET user_id=NULL WHERE user_id=?').run(u.id);
       await tx.prepare('DELETE FROM promo_log WHERE user_id=?').run(u.id);
+      await tx.prepare('DELETE FROM notify_log WHERE user_id=?').run(u.id);
+      await tx.prepare('UPDATE orders SET buyer_id=NULL WHERE buyer_id=?').run(u.id);
+      await tx.prepare('UPDATE orders SET seller_id=NULL WHERE seller_id=?').run(u.id);
       await tx.prepare('DELETE FROM users WHERE id=?').run(u.id);
     });
     await Promise.resolve(rmFiles(ads.flatMap(imagesOf))).catch(() => {});
@@ -232,7 +246,7 @@ export function registerRoutes(appRaw) {
     const shop = l.shop_id ? (await db.prepare('SELECT id,name,slug,photo,address,phone FROM shops WHERE id=?').get(l.shop_id)) : null;
     const seller = (await db.prepare('SELECT name FROM users WHERE id=?').get(l.user_id));
     const { user_id, images, ...pub } = l;
-    res.json({ ...pub, can_video: await canVideoListing(req.user, l), buy_is_amazon: AMAZON.test(l.buy_url || ''), images: imagesOf(l), contact_phone: (await db.prepare('SELECT phone FROM listings WHERE id=?').get(l.id)).phone || shop?.phone || '', shop, seller_name: seller?.name || '' });
+    res.json({ ...pub, can_video: await canVideoListing(req.user, l), buy_is_amazon: AMAZON.test(l.buy_url || ''), images: imagesOf(l), contact_phone: (await db.prepare('SELECT phone FROM listings WHERE id=?').get(l.id)).phone || shop?.phone || '', shop, seller_name: seller?.name || '', ...buyInfo(l), own: req.user?.id === user_id });
   });
   const listingFields = async (b, user, existing = {}) => {
     const cats = (await db.prepare('SELECT name FROM categories').all()).map((c) => c.name);
@@ -256,6 +270,8 @@ export function registerRoutes(appRaw) {
     const pics = await saveImages(filesOf(req).slice(0, MAXIMG));
     const id = (await db.prepare('INSERT INTO listings (user_id,shop_id,title,description,price,category,city,phone,image,images,buy_url,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
       .run(req.user.id, useShop ? shop.id : null, f.title, f.description, f.price, f.category, f.city, f.phone, pics[0] || '', JSON.stringify(pics), f.buy_url, mod.ok ? 'active' : 'pending')).lastInsertRowid;
+    if (!req.user.phone) await db.prepare("UPDATE users SET phone=? WHERE id=? AND phone=''").run(f.phone, req.user.id);
+    notifyUser('ad', req.user.id, { title: f.title, state: mod.ok ? 'live now' : 'waiting for a quick review', link: `${siteUrl()}/ad/${id}`, refId: id }).catch(() => {});
     res.status(201).json({ id, status: mod.ok ? 'active' : 'pending', reason: mod.reason });
   }));
   const owned = async (req) => (await db.prepare('SELECT * FROM listings WHERE id=? AND user_id=?').get(req.params.id, req.user.id));
@@ -354,7 +370,7 @@ export function registerRoutes(appRaw) {
     if (exp.length !== sig.length || !crypto.timingSafeEqual(Buffer.from(exp), Buffer.from(sig))) return res.status(400).json({ error: 'Payment could not be verified.' });
     const p = (await db.prepare('SELECT * FROM payments WHERE order_id=?').get(oid));
     if (!p) return res.status(404).json({ error: 'Order not found.' });
-    res.json({ ok: true, ...(p.status === 'paid' ? { kind: p.kind } : await fulfill(p, pid)) });
+    res.json({ ok: true, ...(p.status === 'paid' ? (p.kind === 'order' ? orderRef(JSON.parse(p.meta || '{}')) : { kind: p.kind }) : await fulfill(p, pid)) });
   });
 
   // ---------- Search ----------

@@ -15,6 +15,7 @@ import { startBackups } from './backup.js';
 import { registerVideo, resumeVideoJobs } from './video.js';
 import { registerAmazon, refreshPrices } from './amazon.js';
 import { registerPromote } from './promote.js';
+import { registerOrders, reconcilePayments } from './orders.js';
 import { safeApp } from './util.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -67,6 +68,7 @@ registerLive(app);
 registerVideo(app);
 registerAmazon(app);
 registerPromote(app);
+registerOrders(app);
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found.' }));
 
 // Built React site: CLIENT_DIST, ./public, ./client/dist or ../client/dist
@@ -91,5 +93,6 @@ attachLiveSocket(server);
 startBackups();
 resumeVideoJobs().catch((e) => console.error('Resume failed:', e.message));
 setInterval(() => cleanupStale().catch(() => {}), 3600 * 1000).unref();
+setInterval(() => reconcilePayments().catch((e) => console.error('Payment check:', e.message)), 15 * 60 * 1000).unref();   // payments where the buyer closed the window early
 setInterval(() => refreshPrices().catch((e) => console.error('Amazon price refresh:', e.message)), 3600 * 1000).unref();   // Amazon prices may be at most 24 h old
 cleanupStale().catch(() => {});

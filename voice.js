@@ -11,7 +11,7 @@ const STT_URL = process.env.GOOGLE_STT_URL || 'https://speech.googleapis.com/v1/
 const TTS_URL = process.env.GOOGLE_TTS_URL || 'https://texttospeech.googleapis.com/v1/text:synthesize';
 const FRAME = 3200;                                   // bytes per outgoing chunk (200 ms), a multiple of 320 as Exotel requires
 const spoken = (d) => String(d).replace(/\D/g, '').split('').join(' ');
-const ready = () => ['exotel_sid', 'exotel_api_key', 'exotel_api_token', 'exotel_caller_id'].every((k) => getSetting(k)) && (getSetting('exotel_flow_id') || getSetting('exotel_flow_url')) && siteUrl().startsWith('https://');
+const ready = () => ['exotel_sid', 'exotel_api_key', 'exotel_api_token', 'exotel_caller_id', 'google_cloud_key'].every((k) => getSetting(k)) && (getSetting('exotel_flow_id') || getSetting('exotel_flow_url')) && siteUrl().startsWith('https://');
 const keyOk = (k) => { const a = Buffer.from(String(k || '')), b = Buffer.from(wsKey()); return a.length === b.length && crypto.timingSafeEqual(a, b); };
 
 const infoFor = async (callId) => (await db.prepare(`SELECT l.title,l.price,l.category,l.description,l.city,COALESCE(NULLIF(l.phone,''),s.phone) AS phone,s.name AS shop,s.address

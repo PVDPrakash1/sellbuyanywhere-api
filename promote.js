@@ -6,6 +6,7 @@ import crypto from 'crypto';
 import { db, getSetting } from './db.js';
 import { JWT_SECRET } from './config.js';
 import { clean, adminOnly, safeApp, sendMail, mailReady, siteUrl, normalizePhone, isEmail, limiter } from './util.js';
+import { waConfigured, waPost, waTo, template } from './whatsapp.js';
 
 const STOP = /^(stop|unsubscribe|stop promotions|no|ఆపు|ఆపండి)$/i;
 const START = /^(start|subscribe|yes|unstop)$/i;
@@ -40,21 +41,11 @@ const fill = (t, u, src) => String(t).replace(/\{name\}/g, first(u.name)).replac
 
 // ---- WhatsApp Cloud API ----
 const waMissing = () => [['wa_token', 'access token'], ['wa_phone_id', 'phone number ID'], ['wa_template', 'template name']].filter(([k]) => !getSetting(k)).map(([, l]) => l);
-export const waReady = () => waMissing().length === 0;
-const waTo = (phone) => String(phone).replace(/\D/g, '').replace(/^0/, '91');
-async function waPost(body) {
-  const r = await fetch(`https://graph.facebook.com/${clean(getSetting('wa_api_version'), 10) || 'v24.0'}/${clean(getSetting('wa_phone_id'), 40)}/messages`, {
-    method: 'POST', headers: { Authorization: `Bearer ${getSetting('wa_token')}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ messaging_product: 'whatsapp', ...body }), signal: AbortSignal.timeout(20000) });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok || d.error) { const e = new Error(d.error ? `${d.error.message}${d.error.error_data?.details ? ` (${d.error.error_data.details})` : ''} [code ${d.error.code}]` : `WhatsApp answered ${r.status}`); e.code = d.error?.code; throw e; }
-  return d.messages?.[0]?.id || '';
-}
+export const waReady = () => waConfigured() && !!getSetting('wa_template');
 function waTemplate(u) {
   const vars = String(getSetting('wa_template_vars') || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
   const val = { name: first(u.name), city: u.city || 'your city', link: shopLink('whatsapp'), site: getSetting('site_name') };
-  const params = vars.map((v) => ({ type: 'text', text: String(val[v] ?? v) }));
-  return { type: 'template', template: { name: clean(getSetting('wa_template'), 120), language: { code: clean(getSetting('wa_template_lang'), 10) || 'en' }, ...(params.length ? { components: [{ type: 'body', parameters: params }] } : {}) } };
+  return template(clean(getSetting('wa_template'), 120), clean(getSetting('wa_template_lang'), 10) || 'en', vars.map((v) => val[v] ?? v));
 }
 const sent24h = async () => Number((await db.prepare("SELECT COUNT(*) n FROM promo_log WHERE channel='whatsapp' AND status<>'failed' AND created_at > (NOW() - INTERVAL 24 HOUR)").get()).n);
 const dailyMax = () => Math.max(0, Number(getSetting('wa_daily_max')) || 250);
@@ -210,12 +201,18 @@ export function registerPromote(appRaw) {
         const phone = normalizePhone(m.from);
         if (!phone || !(STOP.test(said) || START.test(said))) continue;
         const on = START.test(said) ? 1 : 0;
-        const r = await db.prepare('UPDATE users SET wa_optin=?, wa_optin_at=IF(?,NOW(),wa_optin_at) WHERE phone=?').run(on, on, phone).catch(() => null);
-        if (r?.changes) waPost({ to: m.from, type: 'text', text: { body: on ? `WhatsApp updates from ${getSetting('site_name')} are on. Reply STOP any time to stop.` : `You will not get offers from ${getSetting('site_name')} on WhatsApp any more. Reply START to turn them back on.` } }).catch(() => {});
+        const r = await db.prepare('UPDATE users SET wa_optin=?, wa_updates=?, wa_optin_at=IF(?,NOW(),wa_optin_at) WHERE phone=?').run(on, on, on, phone).catch(() => null);
+        await db.prepare('UPDATE orders SET wa_updates=? WHERE phone=?').run(on, phone).catch(() => {});
+        if (r?.changes) waPost({ to: m.from, type: 'text', text: { body: on ? `WhatsApp updates from ${getSetting('site_name')} are on. Reply STOP any time to stop.` : `You will not get messages from ${getSetting('site_name')} on WhatsApp any more. Reply START to turn them back on.` } }).catch(() => {});
       }
       for (const s of v.statuses || []) {
         const row = await db.prepare('SELECT id,user_id,status FROM promo_log WHERE msg_id=?').get(String(s.id || '')).catch(() => null);
-        if (!row) continue;
+        if (!row) {                                          // account and order notifications
+          const e = s.errors?.[0];
+          const why = e ? clean(`${e.title || e.message || 'Failed'} [code ${e.code}]`, 300) : null;
+          await db.prepare('UPDATE notify_log SET status=?, detail=COALESCE(?, detail) WHERE msg_id=?').run(s.status, why, String(s.id || '')).catch(() => {});
+          continue;
+        }
         if (s.status === 'failed') {
           const e = s.errors?.[0] || {};
           await db.prepare("UPDATE promo_log SET status='failed', detail=? WHERE id=?").run(clean(`${e.title || e.message || 'Failed'} [code ${e.code}]`, 300), row.id);
