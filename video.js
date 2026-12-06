@@ -6,6 +6,7 @@ import multer from 'multer';
 import { db, getSetting, addMedia, removeMedia } from './db.js';
 import { geminiOnly, parseJson } from './ai.js';
 import { auth, clean, limiter, safeApp, siteUrl } from './util.js';
+import { adPath } from './product.js';
 
 const BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const PLAN_NAMES = { basic: 'Basic', ai: 'AI', store: 'Full store' };
@@ -116,7 +117,7 @@ export function registerVideo(appRaw) {
     try { script = await writeScript({ shop, items, lang }); }
     catch (e) { console.error('Promo script failed:', e.message); return res.status(502).json({ error: 'The AI could not write the script right now. Please try again in a moment.' }); }
     const images = [...new Set([...(kind === 'shop' ? [shop?.photo] : []), ...items.flatMap(imgsOf), ...(kind === 'listing' ? [shop?.photo] : [])].filter(Boolean))].slice(0, 6);
-    const path = kind === 'shop' ? `/shops/${shop.slug}` : `/ad/${listing.id}`;
+    const path = kind === 'shop' ? `/shops/${shop.slug}` : adPath(listing);
     const ctx = { name: shop?.name || items[0]?.title, city: shop?.city || listing?.city || '', price: kind === 'listing' ? Number(listing.price) : null, title: kind === 'listing' ? listing.title : null,
       site: getSetting('site_name'), url: `${siteUrl()}${path}`, path, brand: new URL(siteUrl()).host + path };
     const mode = getSetting('video_mode') === 'veo' ? 'veo' : 'slideshow';

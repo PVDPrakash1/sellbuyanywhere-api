@@ -4,7 +4,7 @@
 // so without API keys the price is left at 0 and the site shows "See price on Amazon" instead.
 import crypto from 'crypto';
 import { db, getSetting, addMedia } from './db.js';
-import { clean, wrap, adminOnly, safeApp } from './util.js';
+import { clean, wrap, adminOnly, safeApp, auth, limiter } from './util.js';
 import { pictureSvg } from './seed-data.js';
 
 const MARKETS = { 'www.amazon.in': ['webservices.amazon.in', 'eu-west-1'], 'www.amazon.com': ['webservices.amazon.com', 'us-east-1'], 'www.amazon.co.uk': ['webservices.amazon.co.uk', 'eu-west-1'] };
@@ -16,7 +16,9 @@ const market = () => (MARKETS[getSetting('amazon_marketplace')] ? getSetting('am
 const tag = () => clean(getSetting('amazon_tag'), 60);
 export const apiReady = () => !!(tag() && getSetting('amazon_access_key') && getSetting('amazon_secret_key'));
 export const isAmazonUrl = (u) => AMAZON_HOST.test(String(u || ''));
-export const affiliateUrl = (asin) => `https://${market()}/dp/${asin}${tag() ? `?tag=${encodeURIComponent(tag())}` : ''}`;
+export const affiliateUrl = (asin, t = tag()) => `https://${market()}/dp/${asin}${t ? `?tag=${encodeURIComponent(t)}` : ''}`;
+const TAG_RE = /^[A-Za-z0-9_.-]{2,60}$/;
+export const validTag = (t) => (TAG_RE.test(String(t || '').trim()) ? String(t).trim() : '');
 
 // Put your tag on any Amazon link (manual Buy links in admin too); other links are returned unchanged
 export function tagUrl(url) {
@@ -24,16 +26,48 @@ export function tagUrl(url) {
   try { const u = new URL(url); u.searchParams.set('tag', tag()); return u.toString(); } catch { return url; }
 }
 
-// ASIN from a product link, a short amzn.to link or a bare ASIN
-export async function asinOf(text) {
+// ASIN, final link and Associates tag from a product link, a short amzn.to link or a bare ASIN.
+// Short links are followed by reading their redirect headers only (the Amazon page itself is never downloaded).
+export async function parseLink(text) {
   let s = String(text || '').trim();
-  if (/^[A-Z0-9]{10}$/i.test(s)) return s.toUpperCase();
-  if (SHORT_HOST.test(s)) {
-    try { s = (await fetch(s, { redirect: 'follow', signal: AbortSignal.timeout(10000) })).url; } catch { return null; }
+  if (/^[A-Z0-9]{10}$/i.test(s)) return { asin: s.toUpperCase(), url: '', tag: '' };
+  for (let hop = 0; hop < 4 && SHORT_HOST.test(s); hop++) {
+    try {
+      const r = await fetch(s, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+      const loc = r.headers.get('location');
+      if (!loc) break;
+      s = new URL(loc, s).toString();
+    } catch { return null; }
   }
   if (!isAmazonUrl(s)) return null;
   const m = s.match(/\/(?:dp|gp\/product|gp\/aw\/d|product|o\/ASIN)\/([A-Z0-9]{10})(?=[/?#]|$)/i);
-  return m ? m[1].toUpperCase() : null;
+  if (!m) return null;
+  let t = ''; try { t = validTag(new URL(s).searchParams.get('tag')); } catch { /* no tag */ }
+  return { asin: m[1].toUpperCase(), url: s, tag: t };
+}
+export async function asinOf(text) { return (await parseLink(text))?.asin || null; }
+
+// Product name from the words Amazon puts in its links: amazon.in/Samsung-Galaxy-M35-Moonlight-Blue/dp/B0D...
+export function titleFromUrl(u) {
+  try {
+    const parts = new URL(u).pathname.split('/').filter(Boolean), i = parts.findIndex((x) => /^(dp|gp)$/i.test(x));
+    const seg = i > 0 ? decodeURIComponent(parts[i - 1]) : '';
+    if (!seg || /^(dp|gp|product|d)$/i.test(seg) || !/[a-z]/i.test(seg)) return '';
+    return clean(seg.replace(/[-_]+/g, ' ').replace(/\s+/g, ' '), 150);
+  } catch { return ''; }
+}
+
+// Product picture through Amazon's official Associates image link (used when there are no Product API keys)
+const WIDGET = { 'www.amazon.in': ['ws-in', 'IN'], 'www.amazon.com': ['ws-na', 'US'], 'www.amazon.co.uk': ['ws-eu', 'GB'] };
+export const AMAZON_IMG = /^https:\/\/(m\.media-amazon\.com|images-[a-z]{2}\.ssl-images-amazon\.com|images\.amazon\.com)\//i;
+export async function widgetImage(asin, t) {
+  const [host, mp] = WIDGET[market()];
+  const url = `https://${host}.amazon-adsystem.com/widgets/q?_encoding=UTF8&ASIN=${asin}&Format=_SL500_&ID=AsinImage&MarketPlace=${mp}&ServiceVersion=20070822&WS=1${t ? `&tag=${encodeURIComponent(t)}` : ''}`;
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    const size = (await r.arrayBuffer()).byteLength;                          // a missing picture comes back as a tiny 1×1 GIF
+    return r.ok && /^image\/(jpeg|png|webp)/.test(r.headers.get('content-type') || '') && size > 2000 && AMAZON_IMG.test(r.url) ? r.url : '';
+  } catch { return ''; }
 }
 
 // ---- Product Advertising API 5.0, signed with AWS Signature Version 4 ----
@@ -88,7 +122,7 @@ export async function searchItems(keywords, page = 1) {
 }
 
 // Best guess of the site category from the product title; the admin can change it before adding
-const GUESS = [[/phone|mobile|laptop|earbud|headphone|speaker|charger|power ?bank|tv|television|camera|tablet|monitor|keyboard|mouse|router|smart ?watch/i, 'Electronics'],
+const GUESS = [[/phone|mobile|galaxy|iphone|redmi|oneplus|realme|vivo|oppo|iqoo|poco|pixel|ipad|macbook|laptop|earbud|headphone|speaker|charger|power ?bank|tv|television|camera|tablet|monitor|keyboard|mouse|router|smart ?watch/i, 'Electronics'],
   [/saree|kurta|shirt|t-shirt|jeans|shoe|sneaker|sandal|dress|watch|bag|wallet|jacket|lehenga/i, 'Fashion'],
   [/chair|table|sofa|bed|mattress|shelf|wardrobe|cabinet|stool/i, 'Furniture'], [/book|novel|edition|paperback|hardcover/i, 'Books'],
   [/cricket|bat|ball|yoga|fitness|dumbbell|badminton|football|cycle|treadmill/i, 'Sports'], [/helmet|car |bike |motorcycle|scooter/i, 'Vehicles']];
@@ -121,7 +155,7 @@ export function registerAmazon(appRaw) {
     if (!tag()) return res.status(400).json({ error: 'Save your Amazon Associates tag in Admin > Settings > Amazon affiliate first.' });
     const lines = String(req.body.text || '').split(/[\s,]+/).filter(Boolean).slice(0, 50), bad = [], asins = [];
     for (const l of lines) { const a = await asinOf(l); if (a) { if (!asins.includes(a)) asins.push(a); } else bad.push(l.slice(0, 80)); }
-    const have = new Set((asins.length ? await db.prepare("SELECT source_id FROM listings WHERE source='amazon' AND source_id IN (?)").all(asins) : []).map((r) => r.source_id));
+    const have = new Set((asins.length ? await db.prepare("SELECT source_id FROM listings WHERE source='amazon' AND shop_id IS NULL AND source_id IN (?)").all(asins) : []).map((r) => r.source_id));
     let items, note = '';
     if (apiReady() && asins.length) {
       try { const got = new Map((await getItems(asins)).map((i) => [i.asin, i])); items = asins.map((a) => got.get(a) || { asin: a, title: '', url: affiliateUrl(a), missing: true }); }
@@ -134,7 +168,7 @@ export function registerAmazon(appRaw) {
   app.post('/api/admin/amazon/search', ...A, wrap(async (req, res) => {
     if (!apiReady()) return res.status(400).json({ error: 'Search needs Product Advertising API keys (Admin > Settings > Amazon affiliate).' });
     const items = await searchItems(clean(req.body.keywords, 120), Number(req.body.page) || 1);
-    const have = new Set((items.length ? await db.prepare("SELECT source_id FROM listings WHERE source='amazon' AND source_id IN (?)").all(items.map((i) => i.asin)) : []).map((r) => r.source_id));
+    const have = new Set((items.length ? await db.prepare("SELECT source_id FROM listings WHERE source='amazon' AND shop_id IS NULL AND source_id IN (?)").all(items.map((i) => i.asin)) : []).map((r) => r.source_id));
     res.json({ items: items.map((i) => ({ ...i, category: guessCategory(i.title), exists: have.has(i.asin) })) });
   }));
 
@@ -149,7 +183,7 @@ export function registerAmazon(appRaw) {
     const live = apiReady() ? new Map((await getItems(wanted.map((w) => w.asin)).catch(() => [])).map((i) => [i.asin, i])) : new Map();
     const added = [], skipped = [];
     for (const w of wanted) {
-      if (await db.prepare("SELECT 1 x FROM listings WHERE source='amazon' AND source_id=?").get(w.asin)) { skipped.push({ asin: w.asin, why: 'already added' }); continue; }
+      if (await db.prepare("SELECT 1 x FROM listings WHERE source='amazon' AND shop_id IS NULL AND source_id=?").get(w.asin)) { skipped.push({ asin: w.asin, why: 'already added' }); continue; }
       const it = live.get(w.asin) || {}, title = w.title || it.title;
       if (!title) { skipped.push({ asin: w.asin, why: 'no title' }); continue; }
       const category = cats.has(w.category) ? w.category : 'Others';
@@ -163,4 +197,78 @@ export function registerAmazon(appRaw) {
   }));
 
   app.post('/api/admin/amazon/refresh', ...A, wrap(async (_req, res) => res.json({ refreshed: await refreshPrices(200) })));
+
+  // ---------- Shop owners: paste Amazon affiliate links, the products are fetched and added to their shop ----------
+  // The "Buy on Amazon" link carries the tag from the pasted link, else the shop's saved tag, else the site's tag.
+  const shopOn = () => getSetting('shop_amazon_enabled') !== '0';
+  const maxPerShop = () => Math.max(1, Number(getSetting('shop_amazon_max')) || 300);
+  const myShop = (req, id) => db.prepare("SELECT id, name, city, amazon_tag FROM shops WHERE id=? AND user_id=? AND status='active'").get(Number(id) || 0, req.user.id);
+  const countIn = async (shopId) => Number((await db.prepare("SELECT COUNT(*) n FROM listings WHERE source='amazon' AND shop_id=?").get(shopId)).n);
+  const gate = async (req, res, id) => {
+    if (!shopOn()) { res.status(403).json({ error: 'Adding Amazon products is switched off on this site.' }); return null; }
+    const s = await myShop(req, id);
+    if (!s) res.status(404).json({ error: 'Shop not found, or it is not active yet.' });
+    return s;
+  };
+
+  app.get('/api/shop-amazon/:shopId', auth, wrap(async (req, res) => {
+    const s = await gate(req, res, req.params.shopId); if (!s) return;
+    res.json({ tag: s.amazon_tag, site_tag: !!tag(), api: apiReady(), count: await countIn(s.id), max: maxPerShop(), marketplace: market() });
+  }));
+  app.put('/api/shop-amazon/:shopId/tag', auth, wrap(async (req, res) => {
+    const s = await gate(req, res, req.params.shopId); if (!s) return;
+    const t = String(req.body.tag || '').trim();
+    if (t && !validTag(t)) return res.status(400).json({ error: 'That does not look like an Associates tag. It is usually like yourname-21.' });
+    await db.prepare('UPDATE shops SET amazon_tag=? WHERE id=?').run(validTag(t), s.id);
+    res.json({ ok: true, tag: validTag(t) });
+  }));
+
+  app.post('/api/shop-amazon/:shopId/lookup', auth, limiter(40), wrap(async (req, res) => {
+    const s = await gate(req, res, req.params.shopId); if (!s) return;
+    const lines = String(req.body.text || '').split(/[\s,]+/).filter(Boolean).slice(0, 20), bad = [], found = [];
+    for (const l of lines) {
+      const p = await parseLink(l);
+      if (!p) bad.push(l.slice(0, 80));
+      else if (!found.some((f) => f.asin === p.asin)) found.push(p);
+    }
+    if (!found.length) return res.status(400).json({ error: bad.length ? 'These are not Amazon product links. Open the product on Amazon and copy its link (or use SiteStripe → Text link).' : 'Paste at least one Amazon product link.', bad });
+    const have = new Set((await db.prepare("SELECT source_id FROM listings WHERE source='amazon' AND shop_id=? AND source_id IN (?)").all(s.id, found.map((f) => f.asin))).map((r) => r.source_id));
+    let live = new Map(), note = '';
+    if (apiReady()) { try { live = new Map((await getItems(found.map((f) => f.asin))).map((i) => [i.asin, i])); } catch (e) { note = 'Amazon did not send the product details right now, so names come from the links. Check them before adding.'; } }
+    const items = await Promise.all(found.map(async (f) => {
+      const t = f.tag || s.amazon_tag || tag(), it = live.get(f.asin);
+      return { asin: f.asin, tag: t, url: affiliateUrl(f.asin, t), exists: have.has(f.asin),
+        title: it?.title || titleFromUrl(f.url), description: it?.description || '', price: it?.price || 0,
+        image: it?.image || (have.has(f.asin) ? '' : await widgetImage(f.asin, t)), category: guessCategory(it?.title || titleFromUrl(f.url)) };
+    }));
+    res.json({ items, bad, api: apiReady(), note, left: Math.max(0, maxPerShop() - await countIn(s.id)) });
+  }));
+
+  app.post('/api/shop-amazon/:shopId/add', auth, limiter(40), wrap(async (req, res) => {
+    const s = await gate(req, res, req.params.shopId); if (!s) return;
+    const wanted = (Array.isArray(req.body.items) ? req.body.items : []).slice(0, 20)
+      .map((i) => ({ asin: String(i.asin || '').toUpperCase(), title: clean(i.title, 150), description: clean(i.description, 900), category: clean(i.category, 60),
+        tag: validTag(i.tag), image: AMAZON_IMG.test(String(i.image || '')) ? String(i.image).slice(0, 255) : '' }))
+      .filter((i) => /^[A-Z0-9]{10}$/.test(i.asin));
+    if (!wanted.length) return res.status(400).json({ error: 'Choose at least one product.' });
+    let left = maxPerShop() - await countIn(s.id);
+    if (left <= 0) return res.status(400).json({ error: `Your shop already has ${maxPerShop()} Amazon products, the most allowed.` });
+    const cats = new Set((await db.prepare('SELECT name FROM categories WHERE active=1').all()).map((c) => c.name));
+    const live = apiReady() ? new Map((await getItems(wanted.map((w) => w.asin)).catch(() => [])).map((i) => [i.asin, i])) : new Map();
+    const added = [], skipped = [];
+    for (const w of wanted) {
+      if (left <= 0) { skipped.push({ asin: w.asin, why: 'shop limit reached' }); continue; }
+      if (await db.prepare("SELECT 1 x FROM listings WHERE source='amazon' AND shop_id=? AND source_id=?").get(s.id, w.asin)) { skipped.push({ asin: w.asin, why: 'already in your shop' }); continue; }
+      const it = live.get(w.asin) || {}, title = w.title || it.title;
+      if (!title) { skipped.push({ asin: w.asin, why: 'type a product name' }); continue; }
+      const category = cats.has(w.category) ? w.category : guessCategory(title);
+      const t = w.tag || s.amazon_tag || tag();
+      const image = it.image || w.image || await addMedia('image/svg+xml', Buffer.from(pictureSvg(title, category, 0)));
+      const id = (await db.prepare(`INSERT INTO listings (user_id,shop_id,title,description,price,category,city,phone,image,images,buy_url,status,source,source_id,price_updated_at)
+        VALUES (?,?,?,?,?,?,?,'',?,?,?,'active','amazon',?,${it.price ? 'NOW()' : 'NULL'})`)
+        .run(req.user.id, s.id, title, w.description || it.description || '', it.price || 0, category, ONLINE_CITY, image, JSON.stringify([image]), affiliateUrl(w.asin, t), w.asin)).lastInsertRowid;
+      added.push({ id, asin: w.asin, title }); left--;
+    }
+    res.json({ added, skipped });
+  }));
 }

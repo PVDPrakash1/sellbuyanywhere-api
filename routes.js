@@ -12,6 +12,7 @@ import { voiceReady } from './voice.js';
 import { buyInfo, orderPaid, orderRef } from './orders.js';
 import { notifyUser } from './whatsapp.js';
 import { activateMembership, contactOk, isMember, memberPrice, memberDays } from './membership.js';
+import { adPath, cleanAttrs, cleanOptions, cleanStock, cleanUnit, parseList, unitLabel } from './product.js';
 
 export const PLAN_LABELS = { basic: 'Basic shop', ai: 'Shop + AI chat and recommendations', store: 'Full e-commerce + AI' };
 const regularPrice = (k) => Number(getSetting(`plan_${k}_price`)) || 0;
@@ -37,10 +38,10 @@ export async function createOrder(kind, rupees, meta, userId = null) {
 
 const MAXIMG = 6;
 const imagesOf = (row) => { let a = []; try { a = JSON.parse(row.images || '[]'); } catch { /* ignore */ } return a.length ? a : row.image ? [row.image] : []; };
-const pubRow = ({ images, ...r }) => ({ ...r, image_count: imagesOf({ images, image: r.image }).length });
+const pubRow = ({ images, options, attrs, ...r }) => ({ ...r, image_count: imagesOf({ images, image: r.image }).length, has_options: parseList(options).length > 0, unit_label: unitLabel(r) });
 const rmFiles = (list) => removeMedia(list);
 const LSEL = `SELECT l.images,l.buy_url,l.id,l.title,l.description,l.price,l.category,l.city,l.image,l.shop_id,l.user_id,l.status,l.views,l.created_at,l.featured_until,
-  l.source,l.price_updated_at,COALESCE(l.price_updated_at > (NOW() - INTERVAL 24 HOUR), 0) AS price_fresh,
+  l.source,l.price_updated_at,l.stock,l.unit,l.unit_qty,l.options,l.attrs,COALESCE(l.price_updated_at > (NOW() - INTERVAL 24 HOUR), 0) AS price_fresh,
   COALESCE(l.featured_until > NOW(), 0) AS featured, s.name AS shop_name FROM listings l LEFT JOIN shops s ON s.id = l.shop_id`;
 
 async function findListings({ q = '', terms = [], city = '', category = '', shop = '', minPrice = null, maxPrice = null, limit = 24, offset = 0 }) {
@@ -248,10 +249,10 @@ export function registerRoutes(appRaw) {
     (await db.prepare('UPDATE listings SET views=views+1 WHERE id=?').run(l.id));
     const { plan, status: shopStatus, ...shop } = (l.shop_id && (await db.prepare('SELECT id,name,slug,photo,address,phone,plan,status FROM shops WHERE id=?').get(l.shop_id))) || {};
     const seller = (await db.prepare('SELECT name, premium_until FROM users WHERE id=?').get(l.user_id));
-    const { user_id, images, ...pub } = l;
+    const { user_id, images, options, attrs, ...pub } = l;
     const open = contactOk(req.user, { ownerId: user_id, plan, shopStatus, ownerPremiumUntil: seller?.premium_until });         // seller phone only for Premium members or Premium shops
     if (!open && shop.id) shop.phone = '';
-    res.json({ ...pub, can_video: await canVideoListing(req.user, l), buy_is_amazon: AMAZON.test(l.buy_url || ''), images: imagesOf(l), shop: shop.id ? { ...shop, premium: plan === 'store' } : null,
+    res.json({ ...pub, options: parseList(options), attrs: parseList(attrs), unit_label: unitLabel(l), url: adPath(l), can_video: await canVideoListing(req.user, l), buy_is_amazon: AMAZON.test(l.buy_url || ''), images: imagesOf(l), shop: shop.id ? { ...shop, premium: plan === 'store' } : null,
       contact_phone: open ? (await db.prepare('SELECT phone FROM listings WHERE id=?').get(l.id)).phone || shop.phone || '' : '', contact_locked: !open, seller_name: seller?.name || '', seller_premium: isMember({ premium_until: seller?.premium_until }), ...buyInfo(l), own: req.user?.id === user_id });
   });
   const listingFields = async (b, user, existing = {}) => {
@@ -259,8 +260,18 @@ export function registerRoutes(appRaw) {
     return { title: clean(b.title, 120), description: clean(b.description, 2000), price: Math.max(0, Math.round(Number(b.price) || 0)),
       category: cats.includes(b.category) ? b.category : existing.category || 'Others', city: clean(b.city, 60) || existing.city || '',
       phone: normalizePhone(b.phone) || user.phone || existing.phone || '',
-      buy_url: b.buy_url === undefined ? existing.buy_url || '' : cleanUrl(b.buy_url) };
+      buy_url: b.buy_url === undefined ? existing.buy_url || '' : cleanUrl(b.buy_url), ...productFields(b, existing) };
   };
+  // Units, stock, options (sizes / weights with their own price) and product details
+  const productFields = (b, ex) => {
+    const options = b.options === undefined ? cleanOptions(ex.options) : cleanOptions(b.options);
+    const attrs = b.attrs === undefined ? cleanAttrs(ex.attrs) : cleanAttrs(b.attrs);
+    const u = b.unit === undefined ? { unit: ex.unit || '', unit_qty: ex.unit_qty ?? null } : cleanUnit(b.unit_qty, b.unit);
+    const stock = options.length ? null : b.stock === undefined ? ex.stock ?? null : cleanStock(b.stock);
+    return { ...u, stock, options: options.length ? JSON.stringify(options) : null, attrs: attrs.length ? JSON.stringify(attrs) : null, optionList: options };
+  };
+  // With options the ad's price is the lowest option price ("from ₹20"), so sorting and price filters keep working
+  const basePrice = (f) => { const p = f.optionList.map((o) => o.price).filter((n) => n > 0); return p.length ? Math.min(...p) : f.price; };
   const photos = upload.fields([{ name: 'images', maxCount: MAXIMG }, { name: 'image', maxCount: 1 }]);
   const filesOf = (req) => [...(req.files?.images || []), ...(req.files?.image || [])];
   app.post('/api/listings', auth, photos, wrap(async (req, res) => {
@@ -274,10 +285,11 @@ export function registerRoutes(appRaw) {
     const shop = (await db.prepare("SELECT id FROM shops WHERE user_id=? AND status='active' ORDER BY id LIMIT 1").get(req.user.id));
     const useShop = shop && req.body.as_shop === 'true';
     const pics = await saveImages(filesOf(req).slice(0, MAXIMG));
-    const id = (await db.prepare('INSERT INTO listings (user_id,shop_id,title,description,price,category,city,phone,image,images,buy_url,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(req.user.id, useShop ? shop.id : null, f.title, f.description, f.price, f.category, f.city, f.phone, pics[0] || '', JSON.stringify(pics), f.buy_url, mod.ok ? 'active' : 'pending')).lastInsertRowid;
+    const id = (await db.prepare('INSERT INTO listings (user_id,shop_id,title,description,price,category,city,phone,image,images,buy_url,status,stock,unit,unit_qty,options,attrs) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(req.user.id, useShop ? shop.id : null, f.title, f.description, basePrice(f), f.category, f.city, f.phone, pics[0] || '', JSON.stringify(pics), f.buy_url, mod.ok ? 'active' : 'pending',
+        f.stock, f.unit, f.unit_qty, f.options, f.attrs)).lastInsertRowid;
     if (!req.user.phone) await db.prepare("UPDATE users SET phone=? WHERE id=? AND phone=''").run(f.phone, req.user.id);
-    notifyUser('ad', req.user.id, { title: f.title, state: mod.ok ? 'live now' : 'waiting for a quick review', link: `${siteUrl()}/ad/${id}`, refId: id }).catch(() => {});
+    notifyUser('ad', req.user.id, { title: f.title, state: mod.ok ? 'live now' : 'waiting for a quick review', link: `${siteUrl()}${adPath({ id, title: f.title, city: f.city })}`, refId: id }).catch(() => {});
     res.status(201).json({ id, status: mod.ok ? 'active' : 'pending', reason: mod.reason });
   }));
   const owned = async (req) => (await db.prepare('SELECT * FROM listings WHERE id=? AND user_id=?').get(req.params.id, req.user.id));
@@ -291,8 +303,8 @@ export function registerRoutes(appRaw) {
     if (req.body.keep !== undefined) { try { keep = JSON.parse(req.body.keep).filter((u) => had.includes(u)); } catch { keep = had; } }
     const pics = [...keep, ...(await saveImages(filesOf(req).slice(0, Math.max(0, MAXIMG - keep.length))))];
     await rmFiles(had.filter((u) => !pics.includes(u)));
-    (await db.prepare('UPDATE listings SET title=?,description=?,price=?,category=?,city=?,phone=?,image=?,images=?,buy_url=? WHERE id=?')
-      .run(f.title, f.description, f.price, f.category, f.city, f.phone, pics[0] || '', JSON.stringify(pics), f.buy_url, l.id));
+    (await db.prepare('UPDATE listings SET title=?,description=?,price=?,category=?,city=?,phone=?,image=?,images=?,buy_url=?,stock=?,unit=?,unit_qty=?,options=?,attrs=?,updated_at=NOW() WHERE id=?')
+      .run(f.title, f.description, basePrice(f), f.category, f.city, f.phone, pics[0] || '', JSON.stringify(pics), f.buy_url, f.stock, f.unit, f.unit_qty, f.options, f.attrs, l.id));
     res.json({ ok: true });
   });
   app.delete('/api/listings/:id', auth, async (req, res) => {

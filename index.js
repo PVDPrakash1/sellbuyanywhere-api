@@ -18,6 +18,7 @@ import { registerPromote } from './promote.js';
 import { registerOrders, reconcilePayments } from './orders.js';
 import { registerMembership } from './membership.js';
 import { safeApp } from './util.js';
+import { registerSeo } from './seo.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 4000;
@@ -35,6 +36,9 @@ if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
 
 const app = express();
 app.set('trust proxy', 1);
+// gzip: pages and scripts download 3-4 times faster (faster sites rank better). Optional, so a missing package never stops the site.
+const compression = await import('compression').then((m) => m.default).catch(() => null);
+if (compression) app.use(compression());
 app.use(helmet({ contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors());
 app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { if (req.url.startsWith('/api/wa/')) req.rawBody = buf; } }));   // raw body: WhatsApp webhook signature
@@ -78,12 +82,14 @@ const dist = [process.env.CLIENT_DIST, path.join(__dirname, 'public'), path.join
   .filter(Boolean).find((d) => fs.existsSync(path.join(d, 'index.html')));
 if (dist) {
   console.log('Serving website from', dist);
-  app.use(express.static(dist));
-  app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+  // Built files have a content hash in their name, so browsers may keep them for a year; pages themselves are never cached
+  app.use('/assets', express.static(path.join(dist, 'assets'), { maxAge: '365d', immutable: true }));
+  app.use(express.static(dist, { index: false, maxAge: '1d' }));
 } else {
   console.warn('Website build not found. Copy client/dist to server/public.');
   app.get('/', (_req, res) => res.type('text').send('SellBuyAnywhere API is running. The website build was not found: copy client/dist into server/public and redeploy.'));
 }
+registerSeo(app, dist);                         // robots.txt, sitemap.xml, and every page filled with its title, description and content for Google
 app.use((err, _req, res, _next) => {
   if (err.status !== 503 && !String(err.code || '').startsWith('LIMIT_')) console.error(err);
   res.status(err.status || (String(err.code || '').startsWith('LIMIT_') ? 400 : 500)).json({ error: err.status === 503 ? err.message : err.code === 'LIMIT_FILE_SIZE' ? 'That photo is too large (5 MB maximum).' : err.code === 'LIMIT_UNEXPECTED_FILE' ? 'You can upload up to 6 photos.' : 'Something went wrong on our side. Try again.' });

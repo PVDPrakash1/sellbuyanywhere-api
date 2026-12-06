@@ -135,7 +135,7 @@ export const DEFAULTS = {
   razorpay_key_id: '', razorpay_key_secret: '',
   exotel_sid: '', exotel_api_key: '', exotel_api_token: '', exotel_subdomain: 'api.exotel.com', exotel_caller_id: '', exotel_flow_id: '', exotel_flow_url: '',
   gemini_live_model: 'gemini-3.8-live', live_voice: '', live_sessions_per_day: '300', live_max_minutes: '8', live_cost_per_min: '',
-  google_cloud_key: '', google_places_key: '', amazon_tag: '', amazon_marketplace: 'www.amazon.in', amazon_access_key: '', amazon_secret_key: '', wa_token: '', wa_phone_id: '', wa_template: '', wa_template_lang: 'en', wa_template_vars: 'name', wa_api_version: 'v24.0', wa_verify_token: '', wa_app_secret: '', wa_daily_max: '250', wa_utility_lang: 'en', wa_tpl_welcome: '', wa_tpl_shop: '', wa_tpl_ad: '', wa_tpl_order: '', wa_tpl_order_update: '', checkout_enabled: '1', service_fee_percent: '2', checkout_exclude: 'Jobs, Real Estate, Services', checkout_max_qty: '5', tts_voice: 'te-IN-Standard-A', calls_per_day_max: '200', call_time_limit: '180',
+  google_cloud_key: '', google_places_key: '', amazon_tag: '', amazon_marketplace: 'www.amazon.in', amazon_access_key: '', amazon_secret_key: '', wa_token: '', wa_phone_id: '', wa_template: '', wa_template_lang: 'en', wa_template_vars: 'name', wa_api_version: 'v24.0', wa_verify_token: '', wa_app_secret: '', wa_daily_max: '250', wa_utility_lang: 'en', wa_tpl_welcome: '', wa_tpl_shop: '', wa_tpl_ad: '', wa_tpl_order: '', wa_tpl_order_update: '', checkout_enabled: '1', service_fee_percent: '2', checkout_exclude: 'Jobs, Real Estate, Services', checkout_max_qty: '5', seo_home_title: '', seo_home_description: '', google_site_verification: '', bing_site_verification: '', shop_amazon_enabled: '1', shop_amazon_max: '300', tts_voice: 'te-IN-Standard-A', calls_per_day_max: '200', call_time_limit: '180',
 };
 export const SECRET_KEYS = new Set(['llama_api_key', 'gemini_api_key', 'anthropic_api_key', 'razorpay_key_secret', 'exotel_api_key', 'exotel_api_token', 'google_cloud_key', 'google_places_key', 'amazon_secret_key', 'wa_token', 'wa_app_secret']);
 const KEY = crypto.createHash('sha256').update(JWT_SECRET).digest();
@@ -214,6 +214,16 @@ export async function initDb() {
   await addColumn('listings', 'source', "VARCHAR(20) NOT NULL DEFAULT ''");       // 'amazon' for products added from Admin > Amazon
   await addColumn('listings', 'source_id', 'VARCHAR(40) NULL');                    // ASIN
   await addColumn('listings', 'price_updated_at', 'DATETIME NULL');               // when the price last came from Amazon's API
+  await addColumn('listings', 'stock', 'INT NULL');                                // quantity available (NULL = not tracked)
+  await addColumn('listings', 'unit_qty', 'DECIMAL(10,3) NULL');                   // price is for 500 g, 1 kg, 2 litre ...
+  await addColumn('listings', 'unit', "VARCHAR(20) NOT NULL DEFAULT ''");
+  await addColumn('listings', 'options', 'TEXT NULL');                             // JSON: sizes / weights / packs with their own price and stock
+  await addColumn('listings', 'attrs', 'TEXT NULL');                               // JSON: product details (Brand, Colour, ...)
+  await addColumn('listings', 'updated_at', 'DATETIME NULL');                      // last edit (sitemap lastmod)
+  await addColumn('orders', 'variant', "VARCHAR(80) NOT NULL DEFAULT ''");          // chosen option, e.g. 1/2 kg
+  await addColumn('shops', 'amazon_tag', "VARCHAR(60) NOT NULL DEFAULT ''");        // shop owner's own Amazon Associates tag
+  if (!(await db.prepare("SELECT 1 x FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'listings' AND INDEX_NAME = 'idx_l_source'").get()))
+    await db.exec('ALTER TABLE listings ADD KEY idx_l_source (source, source_id)');
   await addColumn('users', 'wa_optin', 'TINYINT(1) NOT NULL DEFAULT 0');           // ticked "Send me offers on WhatsApp" (or replied START)
   await addColumn('users', 'wa_optin_at', 'DATETIME NULL');
   await addColumn('users', 'premium_until', 'DATETIME NULL');                      // Premium membership: may see sellers' phone / WhatsApp

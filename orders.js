@@ -8,6 +8,7 @@ import { JWT_SECRET } from './config.js';
 import { clean, adminOnly, safeApp, optAuth, auth, limiter, normalizePhone, isEmail, sendMail, siteUrl } from './util.js';
 import { createOrder, razorpay, fulfill } from './routes.js';
 import { notify, NOTICES, noticeName, waConfigured, waPost, waTo, template } from './whatsapp.js';
+import { inStock, parseList } from './product.js';
 
 export const STATUS = { awaiting_payment: 'Awaiting payment', pending: 'Pending', confirmed: 'Confirmed', shipped: 'Shipped', delivered: 'Delivered', cancelled: 'Cancelled', refunded: 'Refunded' };
 const ADMIN_SET = ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled'];
@@ -22,9 +23,22 @@ export const priceFor = (unit, qty) => { const subtotal = unit * qty, fee = Math
 
 // Can this ad be bought on the site? (Amazon items and ads with their own buy link go elsewhere; some categories are not products)
 export function buyInfo(l) {
-  const ok = getSetting('checkout_enabled') === '1' && !!getSetting('razorpay_key_id') && l.status === 'active' && Number(l.price) >= 1
+  const opts = parseList(l.options);
+  const priced = opts.length ? opts.some((o) => o.price >= 1) : Number(l.price) >= 1;
+  const ok = getSetting('checkout_enabled') === '1' && !!getSetting('razorpay_key_id') && l.status === 'active' && priced
     && l.source !== 'amazon' && !l.buy_url && !excluded().includes(String(l.category || '').toLowerCase());
-  return ok ? { can_buy: true, fee_percent: feePct(), max_qty: maxQty() } : { can_buy: false };
+  if (!ok) return { can_buy: false };
+  if (!inStock(l)) return { can_buy: false, out_of_stock: true };
+  const left = !opts.length && l.stock !== null && l.stock !== undefined ? Number(l.stock) : Infinity;
+  return { can_buy: true, fee_percent: feePct(), max_qty: Math.max(1, Math.min(maxQty(), left)) };
+}
+// Take sold items off the stock count (the ad and the chosen option)
+async function reduceStock(o) {
+  const l = await db.prepare('SELECT stock, options FROM listings WHERE id=?').get(o.listing_id);
+  if (!l) return;
+  if (l.stock !== null) await db.prepare('UPDATE listings SET stock=GREATEST(stock-?,0) WHERE id=?').run(o.qty, o.listing_id);
+  const opts = parseList(l.options), hit = o.variant && opts.find((x) => x.label === o.variant);
+  if (hit && hit.stock !== null && hit.stock !== undefined) { hit.stock = Math.max(0, hit.stock - o.qty); await db.prepare('UPDATE listings SET options=? WHERE id=?').run(JSON.stringify(opts), o.listing_id); }
 }
 
 export const token = (code) => crypto.createHmac('sha256', JWT_SECRET).update(`order.${code}`).digest('base64url').slice(0, 22);
@@ -68,6 +82,7 @@ export async function orderPaid(meta, paymentId) {
   const r = await db.prepare("UPDATE orders SET status='pending', payment_id=?, paid_at=NOW() WHERE id=? AND status='awaiting_payment'").run(paymentId, o.id);
   if (r.changes) {
     const paid = { ...o, status: 'pending', payment_id: paymentId };
+    await reduceStock(o).catch((e) => console.error('Stock update:', e.message));
     const wa = await tellBuyer(paid, 'pending').catch(() => false);
     await addEvent(o.id, 'pending', 'Payment received. We are confirming the order with the seller.', wa);
     const seller = await db.prepare('SELECT u.name, u.phone, u.email, s.name shop, s.phone shop_phone, l.phone ad_phone FROM listings l LEFT JOIN users u ON u.id=l.user_id LEFT JOIN shops s ON s.id=l.shop_id WHERE l.id=?').get(o.listing_id).catch(() => null);
@@ -103,6 +118,15 @@ export function registerOrders(appRaw) {
     if (!l || !buyInfo(l).can_buy) return res.status(400).json({ error: 'This item cannot be bought online. Contact the seller instead.' });
     if (req.user && req.user.id === l.user_id) return res.status(400).json({ error: 'This is your own ad.' });
     const qty = Math.min(Math.max(Math.round(Number(b.qty) || 1), 1), maxQty());
+    // Sizes / weights with their own price: the buyer picks one
+    const opts = parseList(l.options);
+    let unitPrice = Number(l.price), variant = '';
+    if (opts.length) {
+      const o = opts[Number(b.option)];
+      if (!o || !(o.price >= 1)) return res.status(400).json({ error: 'Choose an option (size, weight or pack) first.' });
+      if (o.stock !== null && o.stock !== undefined && o.stock < qty) return res.status(400).json({ error: o.stock ? `Only ${o.stock} left of ${o.label}.` : `${o.label} is out of stock.` });
+      unitPrice = o.price; variant = o.label;
+    } else if (l.stock !== null && l.stock < qty) return res.status(400).json({ error: l.stock ? `Only ${l.stock} left.` : 'This item is out of stock.' });
     const f = { name: clean(b.name, 120), phone: normalizePhone(b.phone), email: clean(b.email, 190).toLowerCase(), address: clean(b.address, 400), landmark: clean(b.landmark, 160),
       city: clean(b.city, 80), state: clean(b.state, 60), pincode: String(b.pincode || '').replace(/\s/g, '') };
     if (!f.name || !f.address || !f.city) return res.status(400).json({ error: 'Enter your name, full address and city.' });
@@ -110,15 +134,15 @@ export function registerOrders(appRaw) {
     if (!/^[1-9]\d{5}$/.test(f.pincode)) return res.status(400).json({ error: 'Enter a valid 6-digit PIN code.' });
     if (f.email && !isEmail(f.email)) return res.status(400).json({ error: 'Check the email address, or leave it empty.' });
     if (!f.email && req.user) f.email = req.user.email;
-    const p = priceFor(Number(l.price), qty);
+    const p = priceFor(unitPrice, qty);
     if (p.total > MAX_TOTAL) return res.status(400).json({ error: `Online payment is limited to Rs ${money(MAX_TOTAL)}. Contact the seller for this item.` });
     let id, code;
     for (let i = 0; i < 5 && !id; i++) {
       code = newCode();
       try {
-        id = (await db.prepare(`INSERT INTO orders (code,listing_id,seller_id,shop_id,buyer_id,item_title,item_image,unit_price,qty,subtotal,fee_percent,fee,total,name,phone,email,address,landmark,city,state,pincode,wa_updates)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(code, l.id, l.user_id, l.shop_id, req.user?.id || null, l.title, l.image || '', Number(l.price), qty, p.subtotal, p.fee_percent, p.fee, p.total,
-          f.name, f.phone, f.email, f.address, f.landmark, f.city, f.state, f.pincode, b.wa_updates === false ? 0 : 1)).lastInsertRowid;
+        id = (await db.prepare(`INSERT INTO orders (code,listing_id,seller_id,shop_id,buyer_id,item_title,item_image,unit_price,qty,subtotal,fee_percent,fee,total,name,phone,email,address,landmark,city,state,pincode,wa_updates,variant)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(code, l.id, l.user_id, l.shop_id, req.user?.id || null, (variant ? `${l.title} (${variant})` : l.title).slice(0, 160), l.image || '', unitPrice, qty, p.subtotal, p.fee_percent, p.fee, p.total,
+          f.name, f.phone, f.email, f.address, f.landmark, f.city, f.state, f.pincode, b.wa_updates === false ? 0 : 1, variant)).lastInsertRowid;
       } catch (e) { if (e.code !== 'ER_DUP_ENTRY') throw e; }
     }
     const rp = await createOrder('order', p.total, { orderId: id, code }, req.user?.id || null);
