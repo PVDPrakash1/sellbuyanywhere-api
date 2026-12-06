@@ -8,6 +8,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { JWT_SECRET } from './config.js';
 import { DEFAULT_PAGES } from './pages-default.js';
+import { bannerSvg } from './seed-data.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const APP_DIR = __dirname;
@@ -124,7 +125,7 @@ export const CITIES = [['Hyderabad', 'హైదరాబాద్', 'Telangana',
 // ---- Settings: cached in memory (so getSetting stays synchronous); secrets are encrypted in the database ----
 export const DEFAULTS = {
   site_name: 'SellBuyAnywhere', support_email: 'support@sellbuyanywhere.com', support_phone: '', address: '',
-  promo_active: 'yes', promo_shop_price: '1', promo_title: 'Launch offer',
+  promo_active: 'yes', promo_shop_price: '100', promo_title: 'Launch offer',
   premium_price: '50', membership_price: '500', membership_days: '0', contact_lock: '1', contact_unlock_plans: 'store', contact_unlock_premium_sellers: '1', contact_unlock_premium_buyers: '1', premium_days: '7', plan_basic_price: '100', plan_ai_price: '299', plan_store_price: '500', max_ads_per_day: '10',
   video_plan: 'store', video_mode: 'slideshow', veo_model: 'veo-3.1-generate-preview', video_daily_limit: '3',
   ai_provider: 'llama',
@@ -174,6 +175,19 @@ export async function uniqueSlug(name, excludeId = 0) {
   while (await db.prepare('SELECT id FROM shops WHERE slug = ? AND id <> ?').get(slug, excludeId)) slug = `${base}-${n++}`;
   return slug;
 }
+// One-time change (runs once per database): the Basic shop now costs Rs 100 instead of the Rs 1 launch price, banner included
+async function basicPrice100() {
+  if (getSetting('mig_basic_price_100')) return;
+  if (getSetting('promo_shop_price') === '1') await setSetting('promo_shop_price', '100');
+  if (Number(getSetting('plan_basic_price')) < 100) await setSetting('plan_basic_price', '100');
+  const svg = Buffer.from(bannerSvg('Open a shop for Rs 100', 'Your own shop page today', '#ede9fe', '#5b21b6'), 'utf8');
+  for (const b of await db.prepare("SELECT id, image FROM ads WHERE title LIKE '%shop for just Rs 1' OR title LIKE '%shop for Rs 1'").all()) {
+    const m = /^\/media\/(\d+)$/.exec(b.image || '');
+    if (m) await db.prepare('UPDATE media SET data=? WHERE id=?').run(svg, Number(m[1]));
+    await db.prepare("UPDATE ads SET title='Open a shop for just Rs 100' WHERE id=?").run(b.id);
+  }
+  await setSetting('mig_basic_price_100', new Date().toISOString());
+}
 async function addColumn(table, col, ddl) {
   const r = await db.prepare('SELECT COUNT(*) n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?').get(table, col);
   if (!r.n) await db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`);
@@ -218,6 +232,7 @@ export async function initDb() {
   }
   for (const [slug, p] of Object.entries(DEFAULT_PAGES)) await db.prepare('INSERT IGNORE INTO pages (slug,title,title_te,body) VALUES (?,?,?,?)').run(slug, p.title, p.title_te, p.body);
   await loadSettings();
+  await basicPrice100();
   if (!(await db.prepare("SELECT 1 x FROM settings WHERE skey='db_created_at'").get())) await setSetting('db_created_at', new Date().toISOString());
   await setSetting('boots', String((Number(getSetting('boots')) || 0) + 1));
   await setSetting('last_boot_at', new Date().toISOString());

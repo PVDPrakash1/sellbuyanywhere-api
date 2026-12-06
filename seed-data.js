@@ -44,7 +44,7 @@ export const people = [
 
 // [slot, title, line1, line2, background, text colour, link]
 export const banners = [
-  ['home-top', 'Open a shop for just Rs 1', 'Open a shop for Rs 1', 'Launch offer: your shop page today', '#ede9fe', '#5b21b6', '/open-shop'],
+  ['home-top', 'Open a shop for just Rs 100', 'Open a shop for Rs 100', 'Your own shop page today', '#ede9fe', '#5b21b6', '/open-shop'],
   ['home-top', 'Post a free ad in seconds', 'Post a free ad', 'Premium ads show first', '#dbeafe', '#1e3a8a', '/post'],
   ['home-top', 'Festival offers on mobiles', 'Festival mobile deals', 'Up to 20% off this week', '#fce7f3', '#831843', '/search?q=mobile'],
   ['search-top', 'Fast home services', 'Home services', 'AC, cleaning, plumbing', '#dcfce7', '#14532d', '/search?q=service'],

@@ -16,7 +16,7 @@ import { activateMembership, contactOk, isMember, memberPrice, memberDays } from
 export const PLAN_LABELS = { basic: 'Basic shop', ai: 'Shop + AI chat and recommendations', store: 'Full e-commerce + AI' };
 const regularPrice = (k) => Number(getSetting(`plan_${k}_price`)) || 0;
 const promoOn = () => getSetting('promo_active') === 'yes' && Number(getSetting('promo_shop_price')) > 0;
-// Launch offer (e.g. open a Basic shop for Rs 1). Razorpay's minimum order is Rs 1.
+// Basic shop price shown on the banner (Rs 100). Razorpay's minimum order is Rs 1.
 export const planPrice = (k) => (k === 'basic' && promoOn() ? Math.max(1, Math.round(Number(getSetting('promo_shop_price')))) : regularPrice(k));
 const premium = () => ({ price: Number(getSetting('premium_price')) || 50, days: Number(getSetting('premium_days')) || 7 });
 
