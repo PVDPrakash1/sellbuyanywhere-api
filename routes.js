@@ -10,9 +10,19 @@ import { aiEnabled, aiParseSearch, aiSuggestions, aiToEnglish, aiImageToQuery, a
 import { removeMedia, saveImages, safeApp, wrap, clean, normalizePhone, limiter, sendMail, randomPassword, siteUrl, isEmail, auth, optAuth, signToken, upload, memUpload } from './util.js';
 import { voiceReady } from './voice.js';
 import { buyInfo, orderPaid, orderRef } from './orders.js';
-import { notifyUser } from './whatsapp.js';
+import { notify, notifyUser } from './whatsapp.js';
 import { activateMembership, contactOk, isMember, memberPrice, memberDays } from './membership.js';
 import { adPath, cleanAttrs, cleanOptions, cleanStock, cleanUnit, parseList, unitLabel } from './product.js';
+import { SHIP_MODES } from './delivery.js';
+import rateLimit from 'express-rate-limit';
+
+// Ads posted without signing in are managed with a private key in their link (/ad-name-12?k=...), sent to the poster
+export const adKey = (id) => crypto.createHmac('sha256', JWT_SECRET).update(`ad.${id}`).digest('base64url').slice(0, 22);
+const keyOk = (id, k) => typeof k === 'string' && k.length === 22 && crypto.timingSafeEqual(Buffer.from(k), Buffer.from(adKey(id)));
+const keyOf = (req) => String(req.query.k || req.body?.k || '');
+// Guests: at most 8 ads an hour from one connection (signed-in users have their own daily limit)
+const guestLimit = rateLimit({ windowMs: 3600 * 1000, max: 8, skipFailedRequests: true, standardHeaders: true, legacyHeaders: false, skip: (req) => !!req.user,
+  message: { error: 'Too many ads from this connection. Try again in an hour, or sign in.' } });
 
 export const PLAN_LABELS = { basic: 'Basic shop', ai: 'Shop + AI chat and recommendations', store: 'Full e-commerce + AI' };
 const regularPrice = (k) => Number(getSetting(`plan_${k}_price`)) || 0;
@@ -41,8 +51,8 @@ const imagesOf = (row) => { let a = []; try { a = JSON.parse(row.images || '[]')
 const pubRow = ({ images, options, attrs, ...r }) => ({ ...r, image_count: imagesOf({ images, image: r.image }).length, has_options: parseList(options).length > 0, unit_label: unitLabel(r) });
 const rmFiles = (list) => removeMedia(list);
 const LSEL = `SELECT l.images,l.buy_url,l.id,l.title,l.description,l.price,l.category,l.city,l.image,l.shop_id,l.user_id,l.status,l.views,l.created_at,l.featured_until,
-  l.source,l.price_updated_at,l.stock,l.unit,l.unit_qty,l.options,l.attrs,COALESCE(l.price_updated_at > (NOW() - INTERVAL 24 HOUR), 0) AS price_fresh,
-  COALESCE(l.featured_until > NOW(), 0) AS featured, s.name AS shop_name FROM listings l LEFT JOIN shops s ON s.id = l.shop_id`;
+  l.source,l.price_updated_at,l.stock,l.unit,l.unit_qty,l.options,l.attrs,l.ship_mode,l.ship_fee,l.ship_kg,COALESCE(l.price_updated_at > (NOW() - INTERVAL 24 HOUR), 0) AS price_fresh,
+  COALESCE(l.featured_until > NOW(), 0) AS featured, l.guest_name, s.name AS shop_name FROM listings l LEFT JOIN shops s ON s.id = l.shop_id`;
 
 async function findListings({ q = '', terms = [], city = '', category = '', shop = '', minPrice = null, maxPrice = null, limit = 24, offset = 0 }) {
   const w = ["l.status = 'active'"], a = [];
@@ -111,6 +121,7 @@ export function registerRoutes(appRaw) {
     premium: premium(),
     site: { name: getSetting('site_name'), email: getSetting('support_email'), phone: getSetting('support_phone'), address: getSetting('address') },
     aiEnabled: aiEnabled(),
+    guestPosting: getSetting('guest_posting') !== '0',             // post ads without an account
     liveEnabled: !!getSetting('gemini_api_key'),              // in-app AI call assistant (Gemini Live)
     membership: { price: memberPrice(), days: memberDays() },
     callsEnabled: voiceReady(),                                 // phone calls through Exotel
@@ -250,16 +261,17 @@ export function registerRoutes(appRaw) {
     const { plan, status: shopStatus, ...shop } = (l.shop_id && (await db.prepare('SELECT id,name,slug,photo,address,phone,plan,status FROM shops WHERE id=?').get(l.shop_id))) || {};
     const seller = (await db.prepare('SELECT name, premium_until FROM users WHERE id=?').get(l.user_id));
     const { user_id, images, options, attrs, ...pub } = l;
-    const open = contactOk(req.user, { ownerId: user_id, plan, shopStatus, ownerPremiumUntil: seller?.premium_until });         // seller phone only for Premium members or Premium shops
+    const guestOwner = !user_id && keyOk(l.id, keyOf(req));
+    const open = guestOwner || contactOk(req.user, { ownerId: user_id, plan, shopStatus, ownerPremiumUntil: seller?.premium_until });         // seller phone only for Premium members or Premium shops
     if (!open && shop.id) shop.phone = '';
     res.json({ ...pub, options: parseList(options), attrs: parseList(attrs), unit_label: unitLabel(l), url: adPath(l), can_video: await canVideoListing(req.user, l), buy_is_amazon: AMAZON.test(l.buy_url || ''), images: imagesOf(l), shop: shop.id ? { ...shop, premium: plan === 'store' } : null,
-      contact_phone: open ? (await db.prepare('SELECT phone FROM listings WHERE id=?').get(l.id)).phone || shop.phone || '' : '', contact_locked: !open, seller_name: seller?.name || '', seller_premium: isMember({ premium_until: seller?.premium_until }), ...buyInfo(l), own: req.user?.id === user_id });
+      contact_phone: open ? (await db.prepare('SELECT phone FROM listings WHERE id=?').get(l.id)).phone || shop.phone || '' : '', contact_locked: !open, seller_name: seller?.name || l.guest_name || '', seller_premium: isMember({ premium_until: seller?.premium_until }), ...buyInfo(l), own: (!!user_id && req.user?.id === user_id) || guestOwner, guest: !user_id, manage_key: guestOwner ? keyOf(req) : undefined });
   });
   const listingFields = async (b, user, existing = {}) => {
     const cats = (await db.prepare('SELECT name FROM categories').all()).map((c) => c.name);
     return { title: clean(b.title, 120), description: clean(b.description, 2000), price: Math.max(0, Math.round(Number(b.price) || 0)),
       category: cats.includes(b.category) ? b.category : existing.category || 'Others', city: clean(b.city, 60) || existing.city || '',
-      phone: normalizePhone(b.phone) || user.phone || existing.phone || '',
+      phone: normalizePhone(b.phone) || user?.phone || existing.phone || '',
       buy_url: b.buy_url === undefined ? existing.buy_url || '' : cleanUrl(b.buy_url), ...productFields(b, existing) };
   };
   // Units, stock, options (sizes / weights with their own price) and product details
@@ -268,32 +280,62 @@ export function registerRoutes(appRaw) {
     const attrs = b.attrs === undefined ? cleanAttrs(ex.attrs) : cleanAttrs(b.attrs);
     const u = b.unit === undefined ? { unit: ex.unit || '', unit_qty: ex.unit_qty ?? null } : cleanUnit(b.unit_qty, b.unit);
     const stock = options.length ? null : b.stock === undefined ? ex.stock ?? null : cleanStock(b.stock);
-    return { ...u, stock, options: options.length ? JSON.stringify(options) : null, attrs: attrs.length ? JSON.stringify(attrs) : null, optionList: options };
+    const ship_mode = b.ship_mode === undefined ? ex.ship_mode || '' : SHIP_MODES.includes(b.ship_mode) ? b.ship_mode : '';
+    const ship_fee = ship_mode === 'fixed' ? (b.ship_fee === undefined ? ex.ship_fee ?? 0 : cleanStock(b.ship_fee) ?? 0) : null;
+    const kg = b.ship_kg === undefined ? ex.ship_kg ?? null : Number(b.ship_kg) > 0 ? Math.min(1000, Math.round(Number(b.ship_kg) * 1000) / 1000) : null;
+    return { ...u, stock, options: options.length ? JSON.stringify(options) : null, attrs: attrs.length ? JSON.stringify(attrs) : null, optionList: options, ship_mode, ship_fee, ship_kg: kg };
   };
   // With options the ad's price is the lowest option price ("from ₹20"), so sorting and price filters keep working
   const basePrice = (f) => { const p = f.optionList.map((o) => o.price).filter((n) => n > 0); return p.length ? Math.min(...p) : f.price; };
   const photos = upload.fields([{ name: 'images', maxCount: MAXIMG }, { name: 'image', maxCount: 1 }]);
   const filesOf = (req) => [...(req.files?.images || []), ...(req.files?.image || [])];
-  app.post('/api/listings', auth, photos, wrap(async (req, res) => {
+  // Signed in, or as a guest with a name and mobile number (no account needed)
+  app.post('/api/listings', optAuth, guestLimit, photos, wrap(async (req, res) => {
+    const guest = !req.user;
+    if (guest && getSetting('guest_posting') === '0') return res.status(401).json({ error: 'Please sign in to post an ad.' });
+    if (req.body.website) return res.status(400).json({ error: 'Could not post this ad.' });          // hidden field only bots fill in
     const f = await listingFields(req.body, req.user);
     if (!f.title || !f.city) return res.status(400).json({ error: 'Add a title and choose a city.' });
     if (!f.phone) return res.status(400).json({ error: 'Add a valid 10-digit mobile number so buyers can reach you.' });
-    const cap = Number(getSetting('max_ads_per_day')) || 10;
-    if ((await db.prepare("SELECT COUNT(*) n FROM listings WHERE user_id=? AND created_at >= (NOW() - INTERVAL 1 DAY)").get(req.user.id)).n >= cap)
-      return res.status(429).json({ error: `You can post up to ${cap} ads a day. Try again tomorrow.` });
+    const g = { name: clean(req.body.guest_name, 80), email: clean(req.body.guest_email, 190).toLowerCase() };
+    if (guest && !g.name) return res.status(400).json({ error: 'Add your name.' });
+    if (guest && g.email && !isEmail(g.email)) return res.status(400).json({ error: 'Check the email address, or leave it empty.' });
+    if (guest) {
+      const cap = Number(getSetting('guest_ads_per_day')) || 5;
+      if ((await db.prepare("SELECT COUNT(*) n FROM listings WHERE user_id IS NULL AND phone=? AND created_at >= (NOW() - INTERVAL 1 DAY)").get(f.phone)).n >= cap)
+        return res.status(429).json({ error: `You can post up to ${cap} ads a day from one mobile number without an account. Sign in to post more.` });
+    } else {
+      const cap = Number(getSetting('max_ads_per_day')) || 10;
+      if ((await db.prepare("SELECT COUNT(*) n FROM listings WHERE user_id=? AND created_at >= (NOW() - INTERVAL 1 DAY)").get(req.user.id)).n >= cap)
+        return res.status(429).json({ error: `You can post up to ${cap} ads a day. Try again tomorrow.` });
+    }
     const mod = await aiModerate(f);
-    const shop = (await db.prepare("SELECT id FROM shops WHERE user_id=? AND status='active' ORDER BY id LIMIT 1").get(req.user.id));
+    const live = mod.ok && !(guest && getSetting('guest_ads_review') === '1');
+    const shop = guest ? null : (await db.prepare("SELECT id FROM shops WHERE user_id=? AND status='active' ORDER BY id LIMIT 1").get(req.user.id));
     const useShop = shop && req.body.as_shop === 'true';
     const pics = await saveImages(filesOf(req).slice(0, MAXIMG));
-    const id = (await db.prepare('INSERT INTO listings (user_id,shop_id,title,description,price,category,city,phone,image,images,buy_url,status,stock,unit,unit_qty,options,attrs) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(req.user.id, useShop ? shop.id : null, f.title, f.description, basePrice(f), f.category, f.city, f.phone, pics[0] || '', JSON.stringify(pics), f.buy_url, mod.ok ? 'active' : 'pending',
-        f.stock, f.unit, f.unit_qty, f.options, f.attrs)).lastInsertRowid;
+    const id = (await db.prepare('INSERT INTO listings (user_id,shop_id,title,description,price,category,city,phone,image,images,buy_url,status,stock,unit,unit_qty,options,attrs,ship_mode,ship_fee,ship_kg,guest_name,guest_email) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(guest ? null : req.user.id, useShop ? shop.id : null, f.title, f.description, basePrice(f), f.category, f.city, f.phone, pics[0] || '', JSON.stringify(pics), f.buy_url, live ? 'active' : 'pending',
+        f.stock, f.unit, f.unit_qty, f.options, f.attrs, f.ship_mode, f.ship_fee, f.ship_kg, guest ? g.name : '', guest ? g.email : '')).lastInsertRowid;
+    const path = adPath({ id, title: f.title, city: f.city }), state = live ? 'live now' : 'waiting for a quick review';
+    if (guest) {
+      const k = adKey(id), manage = `${siteUrl()}${path}?k=${k}`;
+      notify('ad', f.phone, { name: g.name.split(/\s+/)[0], title: f.title, state, link: manage }, { refId: id }).catch(() => {});
+      if (g.email) sendMail(g.email, `Your ad "${f.title}" is ${state}`, `Hi ${g.name.split(/\s+/)[0]},\n\nYour ad "${f.title}" on ${getSetting('site_name')} is ${state}.\n\nKeep this private link: it lets you edit, mark as sold or delete your ad:\n${manage}\n\nWant all your ads in one place? Create a free account any time: ${siteUrl()}/login\n`);
+      return res.status(201).json({ id, status: live ? 'active' : 'pending', reason: mod.reason, k, url: path, manage_url: manage });
+    }
     if (!req.user.phone) await db.prepare("UPDATE users SET phone=? WHERE id=? AND phone=''").run(f.phone, req.user.id);
-    notifyUser('ad', req.user.id, { title: f.title, state: mod.ok ? 'live now' : 'waiting for a quick review', link: `${siteUrl()}${adPath({ id, title: f.title, city: f.city })}`, refId: id }).catch(() => {});
-    res.status(201).json({ id, status: mod.ok ? 'active' : 'pending', reason: mod.reason });
+    notifyUser('ad', req.user.id, { title: f.title, state, link: `${siteUrl()}${path}`, refId: id }).catch(() => {});
+    res.status(201).json({ id, status: live ? 'active' : 'pending', reason: mod.reason, url: path });
   }));
-  const owned = async (req) => (await db.prepare('SELECT * FROM listings WHERE id=? AND user_id=?').get(req.params.id, req.user.id));
-  app.put('/api/listings/:id', auth, photos, async (req, res) => {
+  const owned = async (req) => {
+    const l = await db.prepare('SELECT * FROM listings WHERE id=?').get(req.params.id);
+    if (!l) return null;
+    if (req.user && l.user_id === req.user.id) return l;
+    return !l.user_id && keyOk(l.id, keyOf(req)) ? l : null;
+  };
+  const needUser = (req, res) => { if (!req.user) { res.status(401).json({ error: 'Please sign in to continue.' }); return true; } return false; };
+  app.put('/api/listings/:id', optAuth, photos, async (req, res) => {
     const l = await owned(req);
     if (!l) return res.status(404).json({ error: 'Ad not found.' });
     const f = await listingFields(req.body, req.user, l);
@@ -303,11 +345,12 @@ export function registerRoutes(appRaw) {
     if (req.body.keep !== undefined) { try { keep = JSON.parse(req.body.keep).filter((u) => had.includes(u)); } catch { keep = had; } }
     const pics = [...keep, ...(await saveImages(filesOf(req).slice(0, Math.max(0, MAXIMG - keep.length))))];
     await rmFiles(had.filter((u) => !pics.includes(u)));
-    (await db.prepare('UPDATE listings SET title=?,description=?,price=?,category=?,city=?,phone=?,image=?,images=?,buy_url=?,stock=?,unit=?,unit_qty=?,options=?,attrs=?,updated_at=NOW() WHERE id=?')
-      .run(f.title, f.description, basePrice(f), f.category, f.city, f.phone, pics[0] || '', JSON.stringify(pics), f.buy_url, f.stock, f.unit, f.unit_qty, f.options, f.attrs, l.id));
-    res.json({ ok: true });
+    (await db.prepare('UPDATE listings SET title=?,description=?,price=?,category=?,city=?,phone=?,image=?,images=?,buy_url=?,stock=?,unit=?,unit_qty=?,options=?,attrs=?,ship_mode=?,ship_fee=?,ship_kg=?,updated_at=NOW() WHERE id=?')
+      .run(f.title, f.description, basePrice(f), f.category, f.city, f.phone, pics[0] || '', JSON.stringify(pics), f.buy_url, f.stock, f.unit, f.unit_qty, f.options, f.attrs, f.ship_mode, f.ship_fee, f.ship_kg, l.id));
+    const path = adPath({ id: l.id, title: f.title, city: f.city });
+    res.json({ ok: true, url: path, ...(l.user_id ? {} : { manage_url: `${siteUrl()}${path}?k=${adKey(l.id)}` }) });
   });
-  app.delete('/api/listings/:id', auth, async (req, res) => {
+  app.delete('/api/listings/:id', optAuth, async (req, res) => {
     const own = await owned(req);
     if (!own) return res.status(404).json({ error: 'Ad not found.' });
     await rmFiles(imagesOf(own));
@@ -320,6 +363,7 @@ export function registerRoutes(appRaw) {
     res.json({ ok: true });
   });
   app.post('/api/listings/:id/feature/order', auth, wrap(async (req, res) => {
+    if (needUser(req, res)) return;
     const l = await owned(req);
     if (!l) return res.status(404).json({ error: 'Ad not found.' });
     if (l.status !== 'active') return res.status(400).json({ error: 'This ad is waiting for review. Premium can be added once it is approved.' });

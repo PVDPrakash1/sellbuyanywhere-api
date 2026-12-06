@@ -41,12 +41,12 @@ async function getLists() {
 
 const LCOLS = 'l.id, l.title, l.price, l.city, l.category, l.image, l.source, l.unit, l.unit_qty, l.options, COALESCE(l.price_updated_at > (NOW() - INTERVAL 24 HOUR), 0) AS price_fresh';
 const priceText = (l) => {
-  if (l.source === 'amazon' && !(l.price_fresh && l.price)) return 'See price on Amazon';
+  if (l.source === 'amazon' && !(l.price_fresh && l.price)) return '';
   if (!Number(l.price)) return 'Price on request';
   const u = unitLabel(l);
   return `${parseList(l.options).length ? 'from ' : ''}${inr(l.price)}${u ? ` / ${u}` : ''}`;
 };
-const adList = (rows) => (rows.length ? `<ul class="ssr-list">${rows.map((l) => `<li><a href="${href(adPath(l))}">${esc(l.title)}</a> · ${esc(priceText(l))} · ${esc(l.city)}</li>`).join('')}</ul>` : '');
+const adList = (rows) => (rows.length ? `<ul class="ssr-list">${rows.map((l) => `<li><a href="${href(adPath(l))}">${esc(l.title)}</a>${priceText(l) ? ` · ${esc(priceText(l))}` : ''} · ${esc(l.city)}</li>`).join('')}</ul>` : '');
 const crumbs = (base, items) => ({ '@context': 'https://schema.org', '@type': 'BreadcrumbList',
   itemListElement: items.map(([name, p], i) => ({ '@type': 'ListItem', position: i + 1, name, item: abs(base, href(p)) })) });
 const crumbHtml = (items) => `<nav class="small muted" aria-label="Breadcrumb">${items.map(([n, p], i) => (i < items.length - 1 ? `<a href="${href(p)}">${esc(n)}</a> › ` : esc(n))).join('')}</nav>`;
@@ -108,7 +108,7 @@ async function product(base, id, slug) {
   out.body = `${crumbHtml(trail)}
 <h1>${esc(l.title)}</h1>
 ${images[0] ? `<p><img src="${esc(images[0])}" alt="${esc(l.title)}" width="480" style="max-width:100%;height:auto"></p>` : ''}
-<p class="price big">${esc(pt)}</p>
+${pt ? `<p class="price big">${esc(pt)}</p>` : ''}
 ${opts.length ? `<h2>Options</h2><ul>${opts.map((o) => `<li>${esc(o.label)}: ${inr(o.price)}${o.stock === 0 ? ' (out of stock)' : ''}</li>`).join('')}</ul>` : ''}
 ${!opts.length && l.stock !== null ? `<p>${l.stock > 0 ? `In stock: ${l.stock} available` : 'Out of stock'}${unit ? ` (${esc(unit)} each)` : ''}</p>` : ''}
 ${l.description ? `<h2>Description</h2><p>${esc(l.description).replace(/\n/g, '<br>')}</p>` : ''}

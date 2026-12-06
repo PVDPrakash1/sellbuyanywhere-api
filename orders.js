@@ -9,6 +9,7 @@ import { clean, adminOnly, safeApp, optAuth, auth, limiter, normalizePhone, isEm
 import { createOrder, razorpay, fulfill } from './routes.js';
 import { notify, NOTICES, noticeName, waConfigured, waPost, waTo, template } from './whatsapp.js';
 import { inStock, parseList } from './product.js';
+import { quoteDelivery } from './delivery.js';
 
 export const STATUS = { awaiting_payment: 'Awaiting payment', pending: 'Pending', confirmed: 'Confirmed', shipped: 'Shipped', delivered: 'Delivered', cancelled: 'Cancelled', refunded: 'Refunded' };
 const ADMIN_SET = ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled'];
@@ -19,7 +20,19 @@ const MAX_TOTAL = 500000;                                    // Razorpay's usual
 const feePct = () => Math.min(Math.max(Number(getSetting('service_fee_percent')) || 0, 0), 30);
 const maxQty = () => Math.min(Math.max(Number(getSetting('checkout_max_qty')) || 1, 1), 50);
 const excluded = () => String(getSetting('checkout_exclude') || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-export const priceFor = (unit, qty) => { const subtotal = unit * qty, fee = Math.round((subtotal * feePct()) / 100); return { subtotal, fee, total: subtotal + fee, fee_percent: feePct() }; };
+export const priceFor = (unit, qty, delivery = 0) => { const subtotal = unit * qty, fee = Math.round((subtotal * feePct()) / 100); return { subtotal, fee, delivery, total: subtotal + fee + delivery, fee_percent: feePct() }; };
+// Price of one item for the buyer's choice (sizes / weights with their own price), checking stock
+function unitFor(l, b, qty) {
+  const opts = parseList(l.options);
+  if (opts.length) {
+    const o = opts[Number(b.option)];
+    if (!o || !(o.price >= 1)) return { error: 'Choose an option (size, weight or pack) first.' };
+    if (o.stock !== null && o.stock !== undefined && o.stock < qty) return { error: o.stock ? `Only ${o.stock} left of ${o.label}.` : `${o.label} is out of stock.` };
+    return { unitPrice: o.price, variant: o.label, option: Number(b.option) };
+  }
+  if (l.stock !== null && l.stock < qty) return { error: l.stock ? `Only ${l.stock} left.` : 'This item is out of stock.' };
+  return { unitPrice: Number(l.price), variant: '', option: null };
+}
 
 // Can this ad be bought on the site? (Amazon items and ads with their own buy link go elsewhere; some categories are not products)
 export function buyInfo(l) {
@@ -49,7 +62,7 @@ const newCode = () => `SB${Date.now().toString(36).slice(-5)}${crypto.randomByte
 const first = (n) => clean(n, 80).split(/\s+/)[0] || 'there';
 const money = (n) => Number(n).toLocaleString('en-IN');
 const pub = (o) => ({ code: o.code, listing_id: o.listing_id, item_title: o.item_title, item_image: o.item_image, unit_price: o.unit_price, qty: o.qty, subtotal: o.subtotal,
-  fee_percent: Number(o.fee_percent), fee: o.fee, total: o.total, name: o.name, phone: o.phone, email: o.email, address: o.address, landmark: o.landmark, city: o.city,
+  fee_percent: Number(o.fee_percent), fee: o.fee, delivery: Number(o.delivery || 0), delivery_note: o.delivery_note || '', total: o.total, name: o.name, phone: o.phone, email: o.email, address: o.address, landmark: o.landmark, city: o.city,
   state: o.state, pincode: o.pincode, status: o.status, status_label: STATUS[o.status] || o.status, payment_id: o.payment_id, paid_at: o.paid_at, created_at: o.created_at, updated_at: o.updated_at });
 
 async function addEvent(orderId, status, note = '', notified = 0) {
@@ -69,7 +82,7 @@ async function tellBuyer(o, status, note = '') {
     const site = getSetting('site_name');
     sendMail(o.email, status === 'pending' ? `Order ${o.code} received: ${o.item_title}` : `Order ${o.code} is now ${label}`,
       `Hi ${first(o.name)},\n\n${status === 'pending' ? `Thank you for your order. We received your payment of Rs ${money(o.total)}.` : `Your order is now: ${label}.`}\n${details}.\n\n`
-      + `Order: ${o.code}\nItem: ${o.item_title} × ${o.qty}\nPrice: Rs ${money(o.subtotal)}\nService charge (${Number(o.fee_percent)}%): Rs ${money(o.fee)}\nTotal paid: Rs ${money(o.total)}\n`
+      + `Order: ${o.code}\nItem: ${o.item_title} × ${o.qty}\nPrice: Rs ${money(o.subtotal)}\nService charge (${Number(o.fee_percent)}%): Rs ${money(o.fee)}\n${Number(o.delivery) ? `Delivery: Rs ${money(o.delivery)}\n` : ''}Total paid: Rs ${money(o.total)}\n`
       + `Deliver to: ${o.name}, ${o.address}${o.landmark ? `, ${o.landmark}` : ''}, ${o.city} ${o.pincode}\n\nTrack your order: ${link}\n\nThanks,\n${site}`);
   }
   return wa;
@@ -88,7 +101,7 @@ export async function orderPaid(meta, paymentId) {
     const seller = await db.prepare('SELECT u.name, u.phone, u.email, s.name shop, s.phone shop_phone, l.phone ad_phone FROM listings l LEFT JOIN users u ON u.id=l.user_id LEFT JOIN shops s ON s.id=l.shop_id WHERE l.id=?').get(o.listing_id).catch(() => null);
     sendMail(getSetting('support_email'), `New order ${o.code}: ${o.item_title} (Rs ${money(o.total)})`,
       `A new order was paid. Confirm it with the seller, then update the status in Admin > Orders.\n\nOrder: ${o.code}\nItem: ${o.item_title} × ${o.qty} (ad #${o.listing_id}: ${siteUrl()}/ad/${o.listing_id})\n`
-      + `Price Rs ${money(o.subtotal)} + service charge Rs ${money(o.fee)} = Rs ${money(o.total)}\nRazorpay payment: ${paymentId}\n\n`
+      + `Price Rs ${money(o.subtotal)} + service charge Rs ${money(o.fee)}${Number(o.delivery) ? ` + delivery Rs ${money(o.delivery)} (${o.delivery_note})` : ''} = Rs ${money(o.total)}\nRazorpay payment: ${paymentId}\n\n`
       + `Seller: ${seller?.name || '-'}${seller?.shop ? ` (shop: ${seller.shop})` : ''}\nSeller phone: ${[seller?.ad_phone, seller?.shop_phone, seller?.phone].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(', ') || '-'}\nSeller email: ${seller?.email || '-'}\n\n`
       + `Buyer: ${o.name}, ${o.phone}${o.email ? `, ${o.email}` : ''}\nAddress: ${o.address}${o.landmark ? `, ${o.landmark}` : ''}, ${o.city}, ${o.state} ${o.pincode}\n\nAdmin: ${siteUrl()}/admin`);
   }
@@ -112,21 +125,27 @@ export function registerOrders(appRaw) {
   const app = safeApp(appRaw), A = adminOnly;
 
   // ---------- Buyer ----------
+  // Delivery estimate while the buyer types their address
+  app.post('/api/orders/quote', limiter(120), async (req, res) => {
+    const b = req.body;
+    const l = await db.prepare('SELECT * FROM listings WHERE id=?').get(Number(b.listing_id) || 0);
+    if (!l || !buyInfo(l).can_buy) return res.status(400).json({ error: 'This item cannot be bought online.' });
+    const qty = Math.min(Math.max(Math.round(Number(b.qty) || 1), 1), maxQty());
+    const u = unitFor(l, b, qty);
+    if (u.error) return res.status(400).json({ error: u.error });
+    const ship = await quoteDelivery(l, { qty, option: u.option, city: clean(b.city, 80), state: clean(b.state, 60), subtotal: u.unitPrice * qty });
+    res.json({ ...priceFor(u.unitPrice, qty, ship.delivery || 0), delivery: ship.delivery, delivery_label: ship.label, zone: ship.zone });
+  });
+
   app.post('/api/orders', limiter(20), optAuth, async (req, res) => {
     const b = req.body;
     const l = await db.prepare('SELECT * FROM listings WHERE id=?').get(Number(b.listing_id) || 0);
     if (!l || !buyInfo(l).can_buy) return res.status(400).json({ error: 'This item cannot be bought online. Contact the seller instead.' });
     if (req.user && req.user.id === l.user_id) return res.status(400).json({ error: 'This is your own ad.' });
     const qty = Math.min(Math.max(Math.round(Number(b.qty) || 1), 1), maxQty());
-    // Sizes / weights with their own price: the buyer picks one
-    const opts = parseList(l.options);
-    let unitPrice = Number(l.price), variant = '';
-    if (opts.length) {
-      const o = opts[Number(b.option)];
-      if (!o || !(o.price >= 1)) return res.status(400).json({ error: 'Choose an option (size, weight or pack) first.' });
-      if (o.stock !== null && o.stock !== undefined && o.stock < qty) return res.status(400).json({ error: o.stock ? `Only ${o.stock} left of ${o.label}.` : `${o.label} is out of stock.` });
-      unitPrice = o.price; variant = o.label;
-    } else if (l.stock !== null && l.stock < qty) return res.status(400).json({ error: l.stock ? `Only ${l.stock} left.` : 'This item is out of stock.' });
+    const u = unitFor(l, b, qty);
+    if (u.error) return res.status(400).json({ error: u.error });
+    const { unitPrice, variant } = u;
     const f = { name: clean(b.name, 120), phone: normalizePhone(b.phone), email: clean(b.email, 190).toLowerCase(), address: clean(b.address, 400), landmark: clean(b.landmark, 160),
       city: clean(b.city, 80), state: clean(b.state, 60), pincode: String(b.pincode || '').replace(/\s/g, '') };
     if (!f.name || !f.address || !f.city) return res.status(400).json({ error: 'Enter your name, full address and city.' });
@@ -134,15 +153,16 @@ export function registerOrders(appRaw) {
     if (!/^[1-9]\d{5}$/.test(f.pincode)) return res.status(400).json({ error: 'Enter a valid 6-digit PIN code.' });
     if (f.email && !isEmail(f.email)) return res.status(400).json({ error: 'Check the email address, or leave it empty.' });
     if (!f.email && req.user) f.email = req.user.email;
-    const p = priceFor(unitPrice, qty);
+    const ship = await quoteDelivery(l, { qty, option: u.option, city: f.city, state: f.state, subtotal: unitPrice * qty });
+    const p = priceFor(unitPrice, qty, ship.delivery || 0);
     if (p.total > MAX_TOTAL) return res.status(400).json({ error: `Online payment is limited to Rs ${money(MAX_TOTAL)}. Contact the seller for this item.` });
     let id, code;
     for (let i = 0; i < 5 && !id; i++) {
       code = newCode();
       try {
-        id = (await db.prepare(`INSERT INTO orders (code,listing_id,seller_id,shop_id,buyer_id,item_title,item_image,unit_price,qty,subtotal,fee_percent,fee,total,name,phone,email,address,landmark,city,state,pincode,wa_updates,variant)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(code, l.id, l.user_id, l.shop_id, req.user?.id || null, (variant ? `${l.title} (${variant})` : l.title).slice(0, 160), l.image || '', unitPrice, qty, p.subtotal, p.fee_percent, p.fee, p.total,
-          f.name, f.phone, f.email, f.address, f.landmark, f.city, f.state, f.pincode, b.wa_updates === false ? 0 : 1, variant)).lastInsertRowid;
+        id = (await db.prepare(`INSERT INTO orders (code,listing_id,seller_id,shop_id,buyer_id,item_title,item_image,unit_price,qty,subtotal,fee_percent,fee,total,name,phone,email,address,landmark,city,state,pincode,wa_updates,variant,delivery,delivery_note)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(code, l.id, l.user_id, l.shop_id, req.user?.id || null, (variant ? `${l.title} (${variant})` : l.title).slice(0, 160), l.image || '', unitPrice, qty, p.subtotal, p.fee_percent, p.fee, p.total,
+          f.name, f.phone, f.email, f.address, f.landmark, f.city, f.state, f.pincode, b.wa_updates === false ? 0 : 1, variant, p.delivery, ship.label.slice(0, 160))).lastInsertRowid;
       } catch (e) { if (e.code !== 'ER_DUP_ENTRY') throw e; }
     }
     const rp = await createOrder('order', p.total, { orderId: id, code }, req.user?.id || null);

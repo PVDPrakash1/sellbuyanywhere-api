@@ -1,7 +1,7 @@
 // Amazon affiliate products: paste links/ASINs or search, then add them as ads whose "Buy on Amazon" link carries your Associates tag.
 // With Product Advertising API keys (Admin > Settings > Amazon affiliate) the title, picture and price come from Amazon and prices are
 // refreshed every hour for items older than 23 h. Amazon only allows showing prices that came from its API within the last 24 hours,
-// so without API keys the price is left at 0 and the site shows "See price on Amazon" instead.
+// so without API keys the price is left at 0 and no price is shown, only the Buy on Amazon button.
 import crypto from 'crypto';
 import { db, getSetting, addMedia } from './db.js';
 import { clean, wrap, adminOnly, safeApp, auth, limiter } from './util.js';
@@ -57,18 +57,8 @@ export function titleFromUrl(u) {
   } catch { return ''; }
 }
 
-// Product picture through Amazon's official Associates image link (used when there are no Product API keys)
-const WIDGET = { 'www.amazon.in': ['ws-in', 'IN'], 'www.amazon.com': ['ws-na', 'US'], 'www.amazon.co.uk': ['ws-eu', 'GB'] };
+// Amazon picture addresses we accept (they come from the Product API)
 export const AMAZON_IMG = /^https:\/\/(m\.media-amazon\.com|images-[a-z]{2}\.ssl-images-amazon\.com|images\.amazon\.com)\//i;
-export async function widgetImage(asin, t) {
-  const [host, mp] = WIDGET[market()];
-  const url = `https://${host}.amazon-adsystem.com/widgets/q?_encoding=UTF8&ASIN=${asin}&Format=_SL500_&ID=AsinImage&MarketPlace=${mp}&ServiceVersion=20070822&WS=1${t ? `&tag=${encodeURIComponent(t)}` : ''}`;
-  try {
-    const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
-    const size = (await r.arrayBuffer()).byteLength;                          // a missing picture comes back as a tiny 1×1 GIF
-    return r.ok && /^image\/(jpeg|png|webp)/.test(r.headers.get('content-type') || '') && size > 2000 && AMAZON_IMG.test(r.url) ? r.url : '';
-  } catch { return ''; }
-}
 
 // ---- Product Advertising API 5.0, signed with AWS Signature Version 4 ----
 const sha = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
@@ -239,7 +229,7 @@ export function registerAmazon(appRaw) {
       const t = f.tag || s.amazon_tag || tag(), it = live.get(f.asin);
       return { asin: f.asin, tag: t, url: affiliateUrl(f.asin, t), exists: have.has(f.asin),
         title: it?.title || titleFromUrl(f.url), description: it?.description || '', price: it?.price || 0,
-        image: it?.image || (have.has(f.asin) ? '' : await widgetImage(f.asin, t)), category: guessCategory(it?.title || titleFromUrl(f.url)) };
+        image: it?.image || '', category: guessCategory(it?.title || titleFromUrl(f.url)) };
     }));
     res.json({ items, bad, api: apiReady(), note, left: Math.max(0, maxPerShop() - await countIn(s.id)) });
   }));

@@ -138,7 +138,7 @@ export function registerAdmin(appRaw) {
 
   // ---------- Listings ----------
   const LQ = `SELECT l.id,l.title,l.description,l.price,l.category,l.city,l.phone,l.image,l.status,l.views,l.created_at,l.featured_until,l.shop_id,l.user_id,
-    COALESCE(l.featured_until > NOW(),0) AS featured, s.name AS shop_name, u.email AS owner_email FROM listings l LEFT JOIN shops s ON s.id=l.shop_id LEFT JOIN users u ON u.id=l.user_id`;
+    COALESCE(l.featured_until > NOW(),0) AS featured, s.name AS shop_name, COALESCE(u.email, CONCAT('Guest: ', IF(l.guest_name<>'', l.guest_name, 'no name'), ' ', l.phone, IF(l.guest_email<>'', CONCAT(' ', l.guest_email), ''))) AS owner_email FROM listings l LEFT JOIN shops s ON s.id=l.shop_id LEFT JOIN users u ON u.id=l.user_id`;
   app.get('/api/admin/listings', ...A, async (req, res) => res.json((await db.prepare(
     `${LQ} WHERE (l.title LIKE ? OR u.email LIKE ?) AND (?='' OR l.status=?) ORDER BY l.id DESC LIMIT ? OFFSET ?`)
     .all(like(req), like(req), clean(req.query.status, 20), clean(req.query.status, 20), page(req).limit, page(req).offset))));
@@ -267,6 +267,13 @@ export function registerAdmin(appRaw) {
       ['contact_unlock_premium_sellers', 'Sellers who are Premium members: everyone sees their number on all their ads', 'select', [['1', 'Yes'], ['0', 'No']]],
       ['contact_unlock_plans', 'Shop plans whose number everyone sees (comma separated: basic, ai, store)'],
       ['contact_unlock_premium_buyers', 'Buyers who are Premium members see every seller number', 'select', [['1', 'Yes'], ['0', 'No']]]] },
+    { title: 'Posting ads without signing in', fields: [['guest_posting', 'Visitors can post ads without an account', 'select', [['1', 'On'], ['0', 'Off: sign-in needed']]],
+      ['guest_ads_review', 'Ads posted without signing in', 'select', [['0', 'Go live after the automatic check'], ['1', 'Wait for an admin to approve them (Ads > pending)']]],
+      ['guest_ads_per_day', 'Most ads per mobile number per day (without signing in)', 'number']] },
+    { title: 'Delivery charges (added at checkout from the buyer address)', fields: [['delivery_enabled', 'Charge delivery', 'select', [['1', 'On: estimate from the address'], ['0', 'Off: free delivery on every order']]],
+      ['delivery_local', 'Same city (Rs, first kg)', 'number'], ['delivery_state', 'Same state (Rs, first kg)', 'number'], ['delivery_national', 'Rest of India (Rs, first kg)', 'number'],
+      ['delivery_remote', 'Remote areas: North-East, J&K, Ladakh, islands (Rs, first kg)', 'number'], ['delivery_per_kg', 'Each extra kg (Rs)', 'number'],
+      ['delivery_default_kg', 'Weight to assume when the ad does not say (kg)', 'number'], ['delivery_free_above', 'Free delivery when the price is at least (Rs, 0 = never)', 'number']] },
     { title: 'Online orders (Buy now)', fields: [['checkout_enabled', 'Show the Buy now button', 'select', [['1', 'On'], ['0', 'Off']]],
       ['service_fee_percent', 'Service charge added to the price (%)', 'number'], ['checkout_exclude', 'Categories without Buy now (comma separated)'], ['checkout_max_qty', 'Max quantity per order', 'number']] },
     { title: 'Payments (Razorpay)', fields: [['razorpay_key_id', 'Key ID'], ['razorpay_key_secret', 'Key secret', 'secret']] },
